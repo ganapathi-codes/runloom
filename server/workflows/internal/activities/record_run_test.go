@@ -3,6 +3,7 @@ package activities
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/example/runloom/workflows/internal/model"
 	"github.com/example/runloom/workflows/internal/store"
@@ -61,4 +62,34 @@ func TestRunRegistrationIdentityAndIdempotence(t *testing.T) {
 	require.ErrorContains(t, recorder.recordExecution(ctx, input, info), "InvalidInput")
 	_, err = b.GetRun(info.WorkflowExecution.ID)
 	require.NoError(t, err, "invalid child input must remain visible in run history")
+}
+
+func TestScheduledRetirementUsesTemporalStartTime(t *testing.T) {
+	team, dir := uuid.NewString(), t.TempDir()
+	open := func(ctx context.Context, id string) (RecordingStore, error) {
+		return store.OpenTeam(ctx, "file", "", "", dir, id)
+	}
+	db, err := store.OpenTeam(t.Context(), "file", "", "", dir, team)
+	require.NoError(t, err)
+	defer db.Close(context.Background())
+	child := model.Definition{ID: "child", Name: "Child", SchemaVersion: "1.0", Steps: []model.Step{{ID: "end", Type: "end"}}}
+	_, err = db.SaveDraft(child)
+	require.NoError(t, err)
+	require.NoError(t, db.RetirePublished(t.Context(), child.ID, 0))
+	retired, err := db.Retirements(t.Context())
+	require.NoError(t, err)
+	recorder := RunRecorder{OpenTeam: open}
+	for _, elapsed := range []time.Duration{-time.Second, time.Second} {
+		start := retired[child.ID].Add(elapsed)
+		info := activity.Info{WorkflowExecution: workflow.Execution{ID: team + "-" + uuid.NewString(), RunID: uuid.NewString()}}
+		input := model.RunInput{TeamID: team, Source: "schedule", Definition: model.Definition{ID: "parent", Version: 1}, ScheduledStart: &start, ScheduledDependencies: []string{child.ID}}
+		err := recorder.recordExecution(t.Context(), input, info)
+		if elapsed < 0 {
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorContains(t, err, "WorkflowRetired")
+		_, err = db.GetRun(info.WorkflowExecution.ID)
+		require.ErrorIs(t, err, store.ErrNotFound)
+	}
 }

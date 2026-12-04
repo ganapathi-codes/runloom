@@ -240,6 +240,7 @@ export function studioSpec(workflow, schedule) {
         description: str(),
         published_kind: str(),
         latest_version: { type: ['integer', 'null'], minimum: 1 },
+        retired: { type: 'boolean' },
         published_versions: array(integer(1)),
         has_draft: bool,
         project_id: str(),
@@ -877,12 +878,15 @@ export function studioSpec(workflow, schedule) {
     '/definitions/{id}/history',
     'definitionHistory',
     'Definitions',
-    'Read published versions and commits',
+    'Read publish history and draft commits',
     {
       result: obj({
         definition_id: str(),
         latest_version: integer(),
         published_versions: array(integer(1)),
+        retired: { type: 'boolean' },
+        schedule_pause_pending: { type: 'boolean' },
+        publishes: array(ref('Commit')),
         commits: array(ref('Commit')),
       }),
       parameters: [limit(100, 500)],
@@ -909,6 +913,10 @@ export function studioSpec(workflow, schedule) {
       description: 'Does not alter published versions.',
     },
   );
+  add('post', '/definitions/{id}/retire', 'retireWorkflow', 'Definitions', 'Retire a workflow from new execution', {
+    body: obj({ through_version: integer(0) }, ['through_version']), code: 204, parameters: [edit],
+    description: 'Pass the latest published version reviewed, or zero for a saved draft with no published versions. A changed version or conflicting edit returns 409. Retirement covers all versions, including later publications and draft tests. Existing runs keep their snapshots. Repeating the request reconciles schedule pauses.',
+  });
   add(
     'post',
     '/definitions/{id}/publish',
@@ -1458,7 +1466,7 @@ export function studioSpec(workflow, schedule) {
   );
   // Keep generated documentation aligned with execution identity/visibility.
   spec.info.description =
-    'APIs for the Angular host, workflow builder and management application. Verified human Studio access tokens only; machine tokens are rejected. Viewers read authoring resources; editors/admins author and operate workflows. Detailed execution, schedule and audit reads require a role in RUNLOOM_SENSITIVE_RUN_ROLES (admin by default). Organization owners/admins have effective team-admin access. Configured authentication-strength/freshness checks also apply. Workflow operations return X-Runloom-Request-ID audit receipts; a 503 may mean an operation completed but its outcome receipt could not be persisted. Project folders do not grant execution permissions. Try it out sends REAL requests. There is no general run pause/stop/terminate endpoint. Resume targets a designed or budget pause. Studio starts/tests/webhooks have NO durable Idempotency-Key guarantee: do not blindly retry uncertain starts.';
+    'APIs for the Angular host, workflow builder and management application. Verified human Studio access tokens only; machine tokens are rejected. Viewers read authoring resources; editors/admins author and operate workflows. Team viewers, editors and admins can inspect all runs in their team. Schedule and standalone audit reads require an authorized sensitive-data role. Organization owners/admins have effective team-admin access. Configured authentication-strength/freshness checks also apply. Workflow operations return X-Runloom-Request-ID audit receipts; a 503 may mean an operation completed but its outcome receipt could not be persisted. Project folders do not grant execution permissions. Try it out sends REAL requests. There is no general run pause/stop/terminate endpoint. Resume targets a designed or budget pause. Studio starts/tests/webhooks have NO durable Idempotency-Key guarantee: do not blindly retry uncertain starts.';
   spec.tags.push({ name: 'Connections' });
   paths['/orgs/{org}/teams/{team}/connections'] = {
     get: {
@@ -1734,7 +1742,7 @@ export function studioSpec(workflow, schedule) {
       tags: ['Runs'],
       summary: 'Search stored team runs and execution tags',
       description:
-        'Required access: team membership and configured run-payload read policy (admin by default). Searches all stored runs in the selected team before pagination. Returns newest first, with workflow ID as a descending tie-breaker. Includes runs started by other authorized team callers. Search never examines inputs, outputs or state. Offset pagination is not a frozen snapshot: concurrent inserts/deletes can shift pages; clients should deduplicate by workflow_id or refresh. Missing historical metadata is not synthesized.',
+        'Required access: team viewer, editor or admin. Searches all stored runs in the selected team before pagination. Returns newest first, with workflow ID as a descending tie-breaker. Includes runs started by other authorized team callers. Search never examines inputs, outputs or state. Offset pagination is not a frozen snapshot: concurrent inserts/deletes can shift pages; clients should deduplicate by workflow_id or refresh. Missing historical metadata is not synthesized.',
       'x-required-role': 'team viewer/editor/admin',
       parameters: [
         {

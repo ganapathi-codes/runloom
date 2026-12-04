@@ -1668,26 +1668,13 @@
         </button>
       </div>
 
-      <section
-        class="published-strip"
-        *ngIf="versions.definitionHistory?.published_versions?.length"
-      >
-        <div class="history-heading">
-          <span
-            ><strong>Published releases</strong
-            ><small>Immutable versions available to run</small></span
-          ><b>{{ versions.definitionHistory?.published_versions?.length }}</b>
-        </div>
-        <div>
-          <button
-            type="button"
-            *ngFor="let version of versions.definitionHistory?.published_versions"
-            (click)="versions.openPublishedVersion(version)"
-          >
-            v{{ version }}
-          </button>
-        </div>
-      </section>
+      @if (versions.definitionHistory; as history) {
+        <runloom-publish-history [history]="history" (inspectVersion)="versions.openPublishedVersion($event)" />
+        @if (edit.canEditWorkflow && (!history.retired || history.schedule_pause_pending)) {
+          <button type="button" class="plain-button danger-link" [disabled]="versions.saving"
+            (click)="versions.retire(history)">{{ history.retired ? 'Retry schedule pause' : 'Retire workflow' }}</button>
+        }
+      }
 
       <section class="commit-timeline" *ngIf="versions.definitionHistory as history">
         <div class="history-heading">
@@ -1825,13 +1812,14 @@
         [disabled]="
           !auth.canEdit() ||
           testRun.invalidFields ||
-          testRun.startingTest ||
+          workflowRetired || testRun.startingTest ||
           (!!testRun.run && !testRun.runFinished)
         "
         (click)="testRun.startRun()"
       >
         <runloom-icon name="play" /> Start new test
       </button>
+      <p *ngIf="workflowRetired" class="empty-copy">This workflow is retired. New runs and draft tests are disabled.</p>
       <section class="run-card" *ngIf="testRun.run">
         <p
           class="rule-note violet"

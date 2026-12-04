@@ -295,4 +295,49 @@ func TestSchedulesAndChildrenLive(t *testing.T) {
 	require.ErrorContains(t, c.GetWorkflow(ctx, run.ID, "").Get(ctx, nil), "InvalidInput")
 	call("DELETE", "/api/v1/studio/schedules/"+scheduled.ID, nil, http.StatusOK)
 	call("GET", "/api/v1/studio/schedules/"+scheduled.ID, nil, http.StatusNotFound)
+	t.Run("retirement blocks new executions and preserves existing runs", func(t *testing.T) {
+		gate := model.Definition{SchemaVersion: "1.0", ID: "retirement-review", Name: "Retirement review", Steps: []model.Step{{ID: "review", Type: "callback", CallbackKey: "ready", Prompt: "Ready?", OnTimeout: "fail"}}}
+		publish(gate)
+		publish(gate)
+		queued := create(scheduleRequest{Name: "Retirement verification", DefinitionID: gate.ID, Version: 1, IntervalSeconds: 3600})
+		defer c.ScheduleClient().GetHandle(ctx, queued.ID).Delete(ctx)
+		start := call("POST", "/api/v1/studio/runs", map[string]any{"definition_id": gate.ID, "version": 1}, 201)
+		var active struct {
+			ID string `json:"workflow_id"`
+		}
+		require.NoError(t, json.Unmarshal(start.Body.Bytes(), &active))
+		require.Eventually(t, func() bool {
+			q, err := c.QueryWorkflow(ctx, active.ID, "", "status")
+			var state model.RunState
+			return err == nil && q.Get(&state) == nil && len(state.WaitingCallbacks) == 1
+		}, 10*time.Second, 100*time.Millisecond)
+		path := "/api/v1/studio/definitions/" + gate.ID
+		call("POST", path+"/retire", map[string]int{"through_version": 1}, 409)
+		call("POST", path+"/retire", map[string]int{"through_version": 2}, 204)
+		call("POST", path+"/retire", map[string]int{"through_version": 2}, 204)
+		desc, err := c.ScheduleClient().GetHandle(ctx, queued.ID).Describe(ctx)
+		require.NoError(t, err)
+		require.True(t, desc.Schedule.State.Paused)
+		for _, action := range []string{"trigger", "resume"} {
+			call("POST", "/api/v1/studio/schedules/"+queued.ID+"/"+action, nil, 409)
+		}
+		call("POST", path+"/publish", map[string]any{}, 200)
+		for _, v := range []int{1, 2, 3} {
+			result := call("POST", "/api/v1/studio/runs", map[string]any{"definition_id": gate.ID, "version": v}, 422)
+			require.Contains(t, result.Body.String(), "retired")
+		}
+		call("POST", path+"/test", map[string]any{"definition": gate, "input": map[string]any{}}, 422)
+		result := call("GET", path+"/history?limit=1", nil, 200)
+		var history struct {
+			Retired            bool
+			Publishes, Commits []store.DefinitionCommit
+		}
+		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &history))
+		require.True(t, history.Retired)
+		require.Len(t, history.Publishes, 3)
+		require.Len(t, history.Commits, 1)
+		call("POST", "/api/v1/studio/callbacks/"+active.ID+"/review", map[string]any{"payload": map[string]any{"approved": true}}, 200)
+		require.NoError(t, c.GetWorkflow(ctx, active.ID, "").Get(ctx, nil))
+	})
+
 }

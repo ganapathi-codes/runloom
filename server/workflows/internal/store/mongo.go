@@ -229,6 +229,14 @@ func (s *MongoStore) Get(id string, version *int) (model.Definition, error) {
 }
 
 func (s *MongoStore) List() ([]Summary, error) {
+	items, err := s.listSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	return s.markRetired(items)
+}
+
+func (s *MongoStore) listSnapshots() ([]Summary, error) {
 	ctx, cancel := mongoContext()
 	defer cancel()
 	records := []definitionRecord{}
@@ -290,10 +298,20 @@ func (s *MongoStore) insertCommit(ctx context.Context, value model.Definition, m
 }
 
 func (s *MongoStore) ListCommits(definitionID string, limit int) ([]DefinitionCommit, error) {
+	return s.listCommits(definitionID, limit, false)
+}
+func (s *MongoStore) ListPublishes(definitionID string) ([]DefinitionCommit, error) {
+	return s.listCommits(definitionID, 0, true)
+}
+func (s *MongoStore) listCommits(definitionID string, limit int, publishes bool) ([]DefinitionCommit, error) {
 	ctx, cancel := mongoContext()
 	defer cancel()
+	filter := bson.M{"definition_id": definitionID}
+	if publishes {
+		filter["kind"] = "publish"
+	}
 	cursor, err := s.commits.Find(ctx,
-		bson.M{"definition_id": definitionID},
+		filter,
 		options.Find().SetProjection(bson.M{"_id": 0, "body": 0, "node_history": 0}).SetSort(bson.D{{Key: "sequence", Value: -1}}).SetLimit(int64(limit)),
 	)
 	if err != nil {

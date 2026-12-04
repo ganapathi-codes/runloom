@@ -95,7 +95,7 @@ func TestGatewayTenantAndRoleBoundaries(t *testing.T) {
 		{"POST", "/api/v1/studio/definitions/shared-name/authoring", "bob", teamA, `{}`, 403},
 		{"POST", "/api/v1/studio/definitions/shared-name/authoring", "", teamA, `{}`, 401},
 		{"GET", "/api/v1/studio/definitions/shared-name/authoring", "bob", teamA, "", 403},
-		{"GET", "/api/v1/studio/runs", "viewer", teamA, "", 403},
+		{"GET", "/api/v1/studio/runs", "viewer", teamA, "", 200},
 		{"GET", "/api/v1/studio/audit", "viewer", teamA, "", 403},
 		{"GET", "/api/v1/studio/schedules", "viewer", teamA, "", 403},
 		{"POST", "/api/v1/studio/code/test", "viewer", teamA, `{}`, 403},
@@ -171,6 +171,22 @@ func TestGatewayTenantAndRoleBoundaries(t *testing.T) {
 	}
 	if err != nil || commits[0].Actor != "alice" {
 		t.Fatal("actor spoofing succeeded", err)
+	}
+	// Team run history is shared regardless of who started the run.
+	_, err = a.backend.RecordRunStart(store.RunRecord{WorkflowID: "another-members-run", TemporalStatus: "completed", Input: map[string]any{"order": "team-example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"viewer", "editor"} {
+		if err := d.SetMember(ctx, users["alice"], orgA, teamA, users["viewer"].Email, role, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/api/v1/studio/runs", "/api/v1/studio/runs/another-members-run/history"} {
+			w := call("GET", path, "viewer", teamA, "")
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "team-example") {
+				t.Fatalf("%s cannot read team run: %d", role, w.Code)
+			}
+		}
 	}
 	b, _ := g.tenant(ctx, teamB)
 	_, err = b.backend.RecordRunStart(store.RunRecord{WorkflowID: "other-team-run", TemporalStatus: "completed", Input: map[string]any{}})

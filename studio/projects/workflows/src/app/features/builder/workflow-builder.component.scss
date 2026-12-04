@@ -219,9 +219,7 @@ h2 { font-size: 15px; letter-spacing: -.02em; }
 .history-list small { margin-top: 2px; color: var(--rl-muted); font-size: 7px; }
 .history-list em { color: var(--rl-muted); font-size: 7px; font-style: normal; text-transform: capitalize; }
 .version-actions { margin: 10px 0 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.published-strip, .commit-timeline { margin-top: 14px; border: 1px solid var(--rl-divider); border-radius: 8px; overflow: hidden; }
-.published-strip > div:last-child { padding: 9px; display: flex; flex-wrap: wrap; gap: 6px; }
-.published-strip > div:last-child button { padding: 5px 8px; border: 1px solid var(--rl-border); border-radius: 6px; color: var(--rl-accent); background: var(--rl-soft); font-size: 8px; font-weight: 800; }
+.commit-timeline { margin-top: 14px; border: 1px solid var(--rl-divider); border-radius: 8px; overflow: hidden; }
 .commit-row { padding: 11px 10px; display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: start; gap: 8px; border-bottom: 1px solid var(--rl-divider); }
 .commit-row:last-child { border-bottom: 0; }
 .commit-marker { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--rl-secondary); background: var(--rl-divider); font-size: 9px; font-weight: 850; }

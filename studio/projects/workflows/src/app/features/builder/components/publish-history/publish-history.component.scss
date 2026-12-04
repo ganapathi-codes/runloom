@@ -1,0 +1,10 @@
+:host { display: block; margin-block: 1rem; }
+h3 { margin: 0 0 .75rem; font-size: 1rem; }
+ol { list-style: none; padding: 0; margin: 0; }
+li { position: relative; padding: 0 0 1rem 1.75rem; overflow-wrap: anywhere; }
+li:not(:last-child)::before { content: ''; position: absolute; inset: .8rem auto -.8rem .49rem; width: 2px; background: var(--rl-divider); }
+li::after { content: ''; position: absolute; left: .2rem; top: .55rem; width: .65rem; height: .65rem; border-radius: 50%; background: var(--rl-accent, #7979e7); }
+li.retired::after { background: var(--rl-muted, #808895); }
+.release-heading { display: flex; align-items: center; gap: .6rem; }
+button { color: inherit; font: inherit; font-weight: 650; cursor: pointer; padding: .2rem .5rem; border: 1px solid var(--rl-divider); border-radius: .4rem; background: transparent; }
+span, small, p { font-size: .8rem; color: var(--rl-muted, currentColor); }

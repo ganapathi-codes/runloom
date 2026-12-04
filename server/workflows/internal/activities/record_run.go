@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/example/runloom/workflows/internal/definition"
 	"github.com/example/runloom/workflows/internal/model"
@@ -22,6 +23,7 @@ type RunRecorder struct {
 }
 
 type RecordingStore interface {
+	Retirements(context.Context) (map[string]time.Time, error)
 	store.Runs
 	store.Audits
 	Close(context.Context) error
@@ -57,6 +59,20 @@ func (a *RunRecorder) recordExecution(ctx context.Context, input model.RunInput,
 		return readErr
 	}
 	if readErr != nil {
+		// Temporal schedules carry a snapshot of the root and its pinned children.
+		// Check it only on first admission. A replay or an already admitted parent
+		// continues with the workflow it started with.
+		if input.Source == "schedule" && input.ScheduledStart != nil {
+			retired, err := b.Retirements(ctx)
+			if err != nil {
+				return err
+			}
+			for _, id := range append(input.ScheduledDependencies, input.Definition.ID) {
+				if at, ok := retired[id]; ok && !input.ScheduledStart.Before(at) {
+					return temporal.NewNonRetryableApplicationError(store.ErrRetired.Error(), "WorkflowRetired", nil)
+				}
+			}
+		}
 		_, err = b.RecordRunStart(store.RunRecord{Metadata: input.Metadata, WorkflowID: id, TemporalRunID: info.WorkflowExecution.RunID,
 			DefinitionID: input.Definition.ID, DefinitionVersion: input.Definition.Version, TriggerType: triggerType,
 			Input: input.Input, TemporalStatus: "running"})

@@ -10,19 +10,28 @@ const browser = await chromium.launch({headless:true,...(process.env.RUNLOOM_CHR
 let phase='login', revoke, cancelConsumer;
 try {
   const page=await browser.newPage();
+  page.setDefaultTimeout(60000);
   await page.goto(base);
   await page.locator('#username').fill('admin@runloom.test');
   await page.locator('#password').fill('RunloomLocal!123');
-  const profile=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/studio/me'&&r.ok());
+  const studioProfile=()=>page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/studio/me'&&r.ok());
+  const profile=studioProfile();
   await page.locator('#kc-login').click();
   const response=await profile, me=await response.json();
-  const token=(await response.request().allHeaders()).authorization;
+  let token=(await response.request().allHeaders()).authorization;
   const org=me.organizations.find(o=>o.name==='Runloom');
   let team=org?.teams.find(t=>t.name==='General');
   assert(token&&org&&team,'Default local owner/team missing');
   assert.equal(org.role,'owner');assert.equal(team.role,'admin');
   const request=async(path,body,method=body===undefined?'GET':'POST',credential=token,extra={})=>{
-    const r=await fetch(base+path,{method,headers:{'Content-Type':'application/json',Authorization:credential,'X-Runloom-Team':team.id,...extra},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+    // The consumer handler has a 20-second deadline and the gateway can take
+    // up to 30 seconds to write the response. Allow it to report its own error.
+    let r;
+    try {
+      r=await fetch(base+path,{method,headers:{'Content-Type':'application/json',Authorization:credential,'X-Runloom-Team':team.id,...extra},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(35000)});
+    } catch(error) {
+      assert.fail(`${method} ${path.split('?')[0]}: ${error.name}`);
+    }
     if(!r.ok) { const failure=await r.json().catch(()=>({})); const code=failure.error?.code; assert.fail(`${method} ${path}: HTTP ${r.status}${typeof code==='string'&&/^[a-z_]+$/.test(code)?' '+code:''}`); }
     return r.json();
   };
@@ -109,6 +118,9 @@ try {
   assert([401,403].includes((await fetch(base+'/api/v1/workflows',{headers:{Authorization:machine}})).status),'Revoked account still authorized');
   if (process.env.RUNLOOM_TEST_SERVICE_DATABASE || process.env.RUNLOOM_TEST_NAMESPACES_ONLY === '1') {
     phase='live Temporal and deployed Management accounting';
+    // Start the independent Go suite with a current token from the signed-in browser.
+    const [current]=await Promise.all([studioProfile(),page.goto(base)]);
+    token=(await current.request().allHeaders()).authorization;
     const synthetic=await request(`/api/v1/studio/orgs/${org.id}/teams`,{name:'LLM verification '+suffix});
     const {spawnSync}=await import('node:child_process');
     const {fileURLToPath}=await import('node:url');

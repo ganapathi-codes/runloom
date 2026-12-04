@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/example/runloom/workflows/internal/store"
 	"net/http"
 
 	"github.com/example/runloom/workflows/internal/definition"
@@ -18,9 +19,21 @@ func (s *Server) prepareRun(r *http.Request, value model.Definition, input map[s
 }
 
 func (s *Server) prepareRunSnapshots(r *http.Request, value model.Definition, input map[string]any, scheduled bool) (model.RunInput, error) {
+	retired, err := s.modules.Catalog.Retirements(r.Context())
+	if err != nil {
+		return model.RunInput{}, err
+	}
+	if _, ok := retired[value.ID]; ok {
+		return model.RunInput{}, store.ErrRetired
+	}
 	dependencies, err := definition.ResolveDependencies(value, s.modules.Catalog.Get)
 	if err != nil {
 		return model.RunInput{}, err
+	}
+	for _, child := range dependencies {
+		if _, ok := retired[child.ID]; ok {
+			return model.RunInput{}, fmt.Errorf("%w: pinned child %s", store.ErrRetired, child.ID)
+		}
 	}
 	result := model.RunInput{Definition: value, Definitions: dependencies, Input: input, TeamID: r.Header.Get("X-Runloom-Team"), Actor: requestActor(r, "api-user")}
 	if s.orgID != "" {

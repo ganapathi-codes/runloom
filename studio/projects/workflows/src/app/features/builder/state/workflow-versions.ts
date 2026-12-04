@@ -107,6 +107,32 @@ export class WorkflowVersions {
     }
   }
 
+  async retire(history: DefinitionHistory): Promise<void> {
+    const id = history.definition_id;
+    const version = history.latest_version ?? 0;
+    const generation = this.context.documentGeneration;
+    if (this.saving || !this.context.canEditWorkflow || this.context.definition.id !== id) return;
+    if (!(await this.context.confirm(
+      `Retire this workflow? No new runs or draft tests can start, even if another version is published. Existing runs can finish.`,
+      { title: 'Retire this workflow?', confirmText: 'Retire workflow', danger: true },
+    ))) return;
+    if (this.context.destroyed || generation !== this.context.documentGeneration || this.saving || !this.context.canEditWorkflow) return;
+    this.saving = true;
+    try {
+      await this.api.retire(id, version);
+      if (this.context.destroyed || generation !== this.context.documentGeneration) return;
+      await Promise.all([this.context.loadDefinitions(), this.loadDefinitionHistory()]);
+      this.context.notify(`Workflow retired. Existing runs can finish.`);
+    } catch (error) {
+      if (this.context.destroyed || generation !== this.context.documentGeneration) return;
+      await this.loadDefinitionHistory();
+      this.context.handleError(error);
+    } finally {
+      this.saving = false;
+      this.context.markForCheck();
+    }
+  }
+
   async openVersions(): Promise<void> {
     this.versionOpen = true;
     await this.loadDefinitionHistory();
@@ -166,7 +192,9 @@ export class WorkflowVersions {
 
   async loadDefinitionHistory(): Promise<void> {
     try {
-      this.definitionHistory = await this.api.definitionHistory(this.context.definition.id);
+      const id = this.context.definition.id;
+      const history = await this.api.definitionHistory(id);
+      if (!this.context.destroyed && this.context.definition.id === id) this.definitionHistory = history;
     } catch (error) {
       this.definitionHistory = undefined;
       this.context.handleError(error);

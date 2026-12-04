@@ -251,6 +251,14 @@ func (s *PostgresStore) Get(id string, version *int) (model.Definition, error) {
 }
 
 func (s *PostgresStore) List() ([]Summary, error) {
+	items, err := s.listSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	return s.markRetired(items)
+}
+
+func (s *PostgresStore) listSnapshots() ([]Summary, error) {
 	ctx := context.Background()
 	records := []definitionRecord{}
 	err := s.VisitDefinitions(ctx, func(value model.Definition) error {
@@ -287,11 +295,17 @@ func (s *PostgresStore) VisitDefinitions(ctx context.Context, visit func(model.D
 }
 
 func (s *PostgresStore) ListCommits(definitionID string, limit int) ([]DefinitionCommit, error) {
+	return s.listCommits(definitionID, limit, false)
+}
+func (s *PostgresStore) ListPublishes(definitionID string) ([]DefinitionCommit, error) {
+	return s.listCommits(definitionID, 0, true)
+}
+func (s *PostgresStore) listCommits(definitionID string, limit int, publishes bool) ([]DefinitionCommit, error) {
 	rows, err := s.db.Query(`
 SELECT commit_id::text, definition_id, sequence, kind, actor, message,
        published_version, COALESCE(restored_from_commit_id::text,''), created_at
-FROM runloom_definition_commits WHERE definition_id=$1
-ORDER BY sequence DESC LIMIT $2`, definitionID, limit)
+FROM runloom_definition_commits WHERE definition_id=$1 AND (NOT $3 OR kind='publish')
+ORDER BY sequence DESC LIMIT CASE WHEN $3 THEN NULL ELSE $2::int END`, definitionID, limit, publishes)
 	if err != nil {
 		return nil, err
 	}

@@ -151,6 +151,13 @@ func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunRe
 
 	register := func() error {
 		registration := input
+		if input.Source == "schedule" {
+			started := workflow.GetInfo(ctx).WorkflowStartTime
+			registration.ScheduledStart = &started
+			for _, key := range workflow.DeterministicKeys(input.Definitions) {
+				registration.ScheduledDependencies = append(registration.ScheduledDependencies, input.Definitions[key].ID)
+			}
+		}
 		registration.Env = nil
 		registration.ScheduledEnvironment = nil
 		registration.Definitions = nil

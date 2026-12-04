@@ -248,6 +248,13 @@ export class WorkflowApiService {
     );
   }
 
+  retire(id: string, throughVersion: number): Promise<void> {
+    return firstValueFrom(this.http.post<void>(
+      `/api/v1/studio/definitions/${encodeURIComponent(id)}/retire`,
+      { through_version: throughVersion }, { headers: this.editHeaders(id) },
+    ));
+  }
+
   publish(id: string, message: string): Promise<WorkflowDefinition> {
     return firstValueFrom(
       this.http.post<WorkflowDefinition>(

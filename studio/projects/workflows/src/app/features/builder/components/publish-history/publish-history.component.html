@@ -1,0 +1,19 @@
+<h3>Publish history</h3>
+@if (releases.length) {
+  <ol aria-label="Published versions, newest first">
+    @for (release of releases; track release.version) {
+      <li [class.retired]="release.retired">
+        <div class="release-heading">
+          <button type="button" (click)="inspectVersion.emit(release.version)">v{{ release.version }}</button>
+          @if (release.retired) { <span>Retired</span> }
+          @else if (release.version === history.latest_version) { <span>Latest</span> }
+        </div>
+        @if (release.commit; as commit) {
+          <div>{{ commit.message }}</div>
+          <small>{{ commit.actor }} · <time [attr.datetime]="commit.created_at">{{ commit.created_at | date:'medium' }}</time>
+            · <code>{{ commit.commit_id.slice(0, 7) }}</code></small>
+        }
+      </li>
+    }
+  </ol>
+} @else { <p>No versions published yet.</p> }

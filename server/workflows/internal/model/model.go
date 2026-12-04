@@ -5,6 +5,7 @@ import (
 	"github.com/example/runloom/workflows/internal/dbnode"
 	"github.com/example/runloom/workflows/internal/llmcontract"
 	"github.com/example/runloom/workflows/internal/prompts"
+	"time"
 )
 
 type Definition struct {
@@ -149,19 +150,21 @@ type DecisionConfig struct {
 }
 
 type RunInput struct {
-	Env                  map[string]any               `json:"env,omitzero"`
-	ScheduledEnvironment *EnvironmentRequest          `json:"scheduled_environment,omitempty"`
-	Metadata             *ExecutionMetadata           `json:"metadata,omitempty"`
-	ChildMetadata        map[string]ExecutionMetadata `json:"child_metadata,omitempty"`
-	IsTest               bool                         `json:"is_test,omitempty"`
-	Definitions          map[string]Definition        `json:"definitions,omitempty"`
-	TeamID               string                       `json:"team_id,omitempty"`
-	Source               string                       `json:"source,omitempty"`
-	Actor                string                       `json:"actor,omitempty"`
-	ParentWorkflowID     string                       `json:"parent_workflow_id,omitempty"`
-	ScheduleID           string                       `json:"schedule_id,omitempty"`
-	Definition           Definition                   `json:"definition"`
-	Input                map[string]any               `json:"input"`
+	ScheduledStart        *time.Time                   `json:"scheduled_start,omitempty"`
+	ScheduledDependencies []string                     `json:"scheduled_dependencies,omitempty"`
+	Env                   map[string]any               `json:"env,omitzero"`
+	ScheduledEnvironment  *EnvironmentRequest          `json:"scheduled_environment,omitempty"`
+	Metadata              *ExecutionMetadata           `json:"metadata,omitempty"`
+	ChildMetadata         map[string]ExecutionMetadata `json:"child_metadata,omitempty"`
+	IsTest                bool                         `json:"is_test,omitempty"`
+	Definitions           map[string]Definition        `json:"definitions,omitempty"`
+	TeamID                string                       `json:"team_id,omitempty"`
+	Source                string                       `json:"source,omitempty"`
+	Actor                 string                       `json:"actor,omitempty"`
+	ParentWorkflowID      string                       `json:"parent_workflow_id,omitempty"`
+	ScheduleID            string                       `json:"schedule_id,omitempty"`
+	Definition            Definition                   `json:"definition"`
+	Input                 map[string]any               `json:"input"`
 }
 
 // EnvironmentRequest pins the references a scheduled execution needs while allowing values to change between firings.

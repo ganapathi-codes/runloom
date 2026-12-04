@@ -72,6 +72,8 @@ Illustrative HTTP 200 response:
 
 No workflow steps, code or credentials are returned. Schema `default` and `examples` fields are removed recursively. The catalog sorts by definition ID, then version. Unknown/ungranted definition details return 404; a catalog with no visible items returns an empty array. Use `after=<next_cursor>` for subsequent pages and stop on an empty cursor. `limit` is 1–100, default 50; both list and definition-detail routes accept it. Restart catalog pagination after a grant change.
 
+Retired workflows disappear from the callable catalog. A new start against a granted retired workflow or a retired pinned child returns HTTP 409 with `workflow_retired`. An account can still inspect its existing runs with its usual grants. Retrying an acknowledged start with its original idempotency key and identical input returns the existing run ID.
+
 ## Start a workflow run
 
 `POST /api/v1/runs` requires `runs:start`, an exact version grant and `Idempotency-Key` containing 8–200 characters without leading/trailing whitespace.

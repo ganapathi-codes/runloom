@@ -162,6 +162,7 @@ export type WorkflowTrigger =
   { type: 'manual' } | { type: 'webhook'; path: string; method: 'POST' };
 
 export interface DefinitionSummary {
+  retired?: boolean;
   published_versions?: number[];
   published_kind?: 'main' | 'child';
   project_id: string;
@@ -192,6 +193,9 @@ export interface DefinitionCommit {
 }
 
 export interface DefinitionHistory {
+  schedule_pause_pending?: boolean;
+  retired?: boolean;
+  publishes?: DefinitionCommit[];
   definition_id: string;
   latest_version?: number | null;
   published_versions: number[];

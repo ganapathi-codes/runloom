@@ -3,7 +3,7 @@
   "info": {
     "title": "Runloom Studio API",
     "version": "1.0.0",
-    "description": "APIs for the Angular host, workflow builder and management application. Verified human Studio access tokens only; machine tokens are rejected. Viewers read authoring resources; editors/admins author and operate workflows. Detailed execution, schedule and audit reads require a role in RUNLOOM_SENSITIVE_RUN_ROLES (admin by default). Organization owners/admins have effective team-admin access. Configured authentication-strength/freshness checks also apply. Workflow operations return X-Runloom-Request-ID audit receipts; a 503 may mean an operation completed but its outcome receipt could not be persisted. Project folders do not grant execution permissions. Try it out sends REAL requests. There is no general run pause/stop/terminate endpoint. Resume targets a designed or budget pause. Studio starts/tests/webhooks have NO durable Idempotency-Key guarantee: do not blindly retry uncertain starts."
+    "description": "APIs for the Angular host, workflow builder and management application. Verified human Studio access tokens only; machine tokens are rejected. Viewers read authoring resources; editors/admins author and operate workflows. Team viewers, editors and admins can inspect all runs in their team. Schedule and standalone audit reads require an authorized sensitive-data role. Organization owners/admins have effective team-admin access. Configured authentication-strength/freshness checks also apply. Workflow operations return X-Runloom-Request-ID audit receipts; a 503 may mean an operation completed but its outcome receipt could not be persisted. Project folders do not grant execution permissions. Try it out sends REAL requests. There is no general run pause/stop/terminate endpoint. Resume targets a designed or budget pause. Studio starts/tests/webhooks have NO durable Idempotency-Key guarantee: do not blindly retry uncertain starts."
   },
   "servers": [
     {
@@ -3338,7 +3338,7 @@
         "tags": [
           "Definitions"
         ],
-        "summary": "Read published versions and commits",
+        "summary": "Read publish history and draft commits",
         "description": "Required access: team viewer/editor/admin. ",
         "x-required-role": "team viewer/editor/admin",
         "parameters": [
@@ -3393,6 +3393,18 @@
                       "items": {
                         "type": "integer",
                         "minimum": 1
+                      }
+                    },
+                    "retired": {
+                      "type": "boolean"
+                    },
+                    "schedule_pause_pending": {
+                      "type": "boolean"
+                    },
+                    "publishes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Commit"
                       }
                     },
                     "commits": {
@@ -3863,6 +3875,189 @@
                     "maxLength": 500
                   }
                 },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/definitions/{id}/retire": {
+      "post": {
+        "operationId": "retireWorkflow",
+        "tags": [
+          "Definitions"
+        ],
+        "summary": "Retire a workflow from new execution",
+        "description": "Required access: team editor/admin. Pass the latest published version reviewed, or zero for a saved draft with no published versions. A changed version or conflicting edit returns 409. Retirement covers all versions, including later publications and draft tests. Existing runs keep their snapshots. Repeating the request reconciles schedule pauses.",
+        "x-required-role": "team editor/admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          },
+          {
+            "name": "X-Runloom-Team",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Select an authorized team; cross-team run IDs are rejected before engine access."
+          },
+          {
+            "name": "X-Runloom-Edit-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Editor session UUID. Required to write while its lease is held; never bypasses role checks."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Human Studio access token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Team/role denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource missing or not in authorized team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict; refresh state before retrying",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid workflow, input or event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "Competing or expired edit lease",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Code preview capacity exceeded (code/test only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal storage error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Execution dependency failed; mutation may be ambiguous",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Directory/storage/dependency unavailable; reconcile before retrying",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "through_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "through_version"
+                ],
                 "additionalProperties": false
               }
             }
@@ -8307,7 +8502,7 @@
           "Runs"
         ],
         "summary": "Search stored team runs and execution tags",
-        "description": "Required access: team membership and configured run-payload read policy (admin by default). Searches all stored runs in the selected team before pagination. Returns newest first, with workflow ID as a descending tie-breaker. Includes runs started by other authorized team callers. Search never examines inputs, outputs or state. Offset pagination is not a frozen snapshot: concurrent inserts/deletes can shift pages; clients should deduplicate by workflow_id or refresh. Missing historical metadata is not synthesized.",
+        "description": "Required access: team viewer, editor or admin. Searches all stored runs in the selected team before pagination. Returns newest first, with workflow ID as a descending tie-breaker. Includes runs started by other authorized team callers. Search never examines inputs, outputs or state. Offset pagination is not a frozen snapshot: concurrent inserts/deletes can shift pages; clients should deduplicate by workflow_id or refresh. Missing historical metadata is not synthesized.",
         "x-required-role": "team viewer/editor/admin",
         "parameters": [
           {
@@ -17653,6 +17848,9 @@
               "null"
             ],
             "minimum": 1
+          },
+          "retired": {
+            "type": "boolean"
           },
           "published_versions": {
             "type": "array",

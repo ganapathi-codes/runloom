@@ -211,3 +211,10 @@ Run `make test-building` for contract/runtime and editor tests. `make test-autho
 ## Limits
 
 Each implementation rejects definitions larger than 1 MiB, more than 500 total steps, nesting deeper than 10 levels, duplicate or invalid identifiers, duplicate named signals, and unsupported schema versions or operators. Callback keys and named signals use the same restricted naming form as registered activities. Callback, signal, approval, and pause payloads are JSON only; definitions never contain executable callback code or model credentials.
+
+
+## Publish history and retirement
+
+Open a saved workflow in Runloom Studio and select **History** in the builder header. The publish graph lists immutable versions newest first. Select a version to inspect its snapshot. Publish records show the author, time, message and commit identifier when available. Draft saves and restores appear in the separate commit history.
+
+To retire a saved workflow, enter edit mode, open **History**, select **Retire workflow**, and confirm. Retirement belongs to the team’s workflow ID. It blocks new runs of all versions, including draft tests and versions published later. Schedules that use the workflow directly or as a pinned child are paused. An existing Temporal run keeps its pinned definitions and can receive signals, complete approvals and finish. Viewers, editors and admins can open **Run history** for their team and inspect runs started by another member.

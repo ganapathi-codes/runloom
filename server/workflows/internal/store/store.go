@@ -23,14 +23,16 @@ import (
 var ErrNotFound = errors.New("definition not found")
 
 type Summary struct {
-	PublishedKind     string `json:"published_kind,omitempty"`
-	ProjectID         string `json:"project_id"`
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Description       string `json:"description"`
-	HasDraft          bool   `json:"has_draft"`
-	PublishedVersions []int  `json:"published_versions"`
-	LatestVersion     *int   `json:"latest_version"`
+	SchedulePausePending bool   `json:"schedule_pause_pending,omitempty"`
+	Retired              bool   `json:"retired,omitempty"`
+	PublishedKind        string `json:"published_kind,omitempty"`
+	ProjectID            string `json:"project_id"`
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	Description          string `json:"description"`
+	HasDraft             bool   `json:"has_draft"`
+	PublishedVersions    []int  `json:"published_versions"`
+	LatestVersion        *int   `json:"latest_version"`
 }
 
 type RunRecord struct {
@@ -205,6 +207,14 @@ func (s *Store) Get(id string, version *int) (model.Definition, error) {
 }
 
 func (s *Store) List() ([]Summary, error) {
+	items, err := s.listSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	return s.markRetired(items)
+}
+
+func (s *Store) listSnapshots() ([]Summary, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	entries, err := os.ReadDir(s.root)
@@ -296,6 +306,12 @@ func (s *Store) VisitDefinitions(ctx context.Context, visit func(model.Definitio
 }
 
 func (s *Store) ListCommits(definitionID string, limit int) ([]DefinitionCommit, error) {
+	return s.listCommits(definitionID, limit, false)
+}
+func (s *Store) ListPublishes(definitionID string) ([]DefinitionCommit, error) {
+	return s.listCommits(definitionID, 0, true)
+}
+func (s *Store) listCommits(definitionID string, limit int, publishes bool) ([]DefinitionCommit, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	directory := s.commitDir(definitionID)
@@ -315,12 +331,15 @@ func (s *Store) ListCommits(definitionID string, limit int) ([]DefinitionCommit,
 		if err := s.readJSON(filepath.Join(directory, entry.Name()), &value); err != nil {
 			return nil, err
 		}
+		if publishes && value.Kind != "publish" {
+			continue
+		}
 		value.Body = nil
 		value.NodeHistory = nil
 		values = append(values, value)
 	}
 	sort.Slice(values, func(i, j int) bool { return values[i].Sequence > values[j].Sequence })
-	if len(values) > limit {
+	if !publishes && len(values) > limit {
 		values = values[:limit]
 	}
 	return values, nil

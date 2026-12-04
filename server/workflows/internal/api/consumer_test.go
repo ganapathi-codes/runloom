@@ -559,3 +559,24 @@ func TestConsumerOpenAPI(t *testing.T) {
 	require.Equal(t, 200, response.Code)
 	require.JSONEq(t, string(consumerOpenAPI), response.Body.String())
 }
+
+func TestConsumerRetirementPreservesExistingRun(t *testing.T) {
+	f := newConsumerFixture(t)
+	a := f.account()
+	start := f.call("POST", "/api/v1/runs", a.ClientID, "before-retirement", startBody())
+	require.Equal(t, 202, start.Code)
+	id := responseID(t, start)
+	tenant, err := f.g.tenant(t.Context(), f.team)
+	require.NoError(t, err)
+	latest, err := tenant.backend.Get("main", nil)
+	require.NoError(t, err)
+	require.NoError(t, tenant.backend.RetirePublished(t.Context(), "main", latest.Version))
+	newer := f.call("POST", "/api/v1/runs", a.ClientID, "after-retirement", startBody())
+	require.Equal(t, 409, newer.Code)
+	require.Contains(t, newer.Body.String(), "workflow_retired")
+	repeated := f.call("POST", "/api/v1/runs", a.ClientID, "before-retirement", startBody())
+	require.Equal(t, 202, repeated.Code)
+	require.Equal(t, id, responseID(t, repeated))
+	require.Equal(t, 1, f.c.starts)
+	require.Equal(t, 200, f.call("GET", "/api/v1/runs/"+id, a.ClientID, "", nil).Code)
+}

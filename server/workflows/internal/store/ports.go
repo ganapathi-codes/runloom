@@ -13,6 +13,10 @@ import (
 // Catalog is the authoring boundary. Execution consumers receive published
 // snapshots through this port, never a database connection.
 type Catalog interface {
+	RetirePublished(context.Context, string, int) error
+	CompleteSchedulePauses(context.Context, string) error
+	Retirements(context.Context) (map[string]time.Time, error)
+	ListPublishes(string) ([]DefinitionCommit, error)
 	NodeHistory(context.Context, string, int) (NodeHistory, error)
 	DeleteDraft(context.Context, string) error
 	SaveDraft(model.Definition) (model.Definition, error)

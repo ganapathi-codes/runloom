@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -42,13 +43,15 @@ type ReleaseTarget struct {
 // Folder membership is team metadata, not part of an executable/versioned
 // definition. Moving a workflow never rewrites a published snapshot or run.
 type ProjectCatalog struct {
-	ReleaseTargets   map[string]ReleaseTarget `json:"release_targets,omitempty" bson:"release_targets,omitempty"`
-	Environment      map[string]any           `json:"environment,omitempty" bson:"environment,omitempty"`
-	BudgetPolicies   map[string]budget.Policy `json:"budget_policies,omitempty" bson:"budget_policies,omitempty"`
-	BudgetChanges    []budget.Change          `json:"budget_changes,omitempty" bson:"budget_changes,omitempty"`
-	EditLocks        map[string]EditLease     `json:"edit_locks,omitempty" bson:"edit_locks,omitempty"`
-	Projects         map[string]Project       `json:"projects" bson:"projects"`
-	WorkflowProjects map[string]string        `json:"workflow_projects" bson:"workflow_projects"`
+	PendingSchedulePauses map[string]bool          `json:"pending_schedule_pauses,omitempty" bson:"pending_schedule_pauses,omitempty"`
+	Retirements           map[string]time.Time     `json:"retirements,omitempty" bson:"retirements,omitempty"`
+	ReleaseTargets        map[string]ReleaseTarget `json:"release_targets,omitempty" bson:"release_targets,omitempty"`
+	Environment           map[string]any           `json:"environment,omitempty" bson:"environment,omitempty"`
+	BudgetPolicies        map[string]budget.Policy `json:"budget_policies,omitempty" bson:"budget_policies,omitempty"`
+	BudgetChanges         []budget.Change          `json:"budget_changes,omitempty" bson:"budget_changes,omitempty"`
+	EditLocks             map[string]EditLease     `json:"edit_locks,omitempty" bson:"edit_locks,omitempty"`
+	Projects              map[string]Project       `json:"projects" bson:"projects"`
+	WorkflowProjects      map[string]string        `json:"workflow_projects" bson:"workflow_projects"`
 }
 
 func newProjectCatalog() ProjectCatalog {

@@ -1,3 +1,4 @@
+import { PublishHistoryComponent } from './components/publish-history/publish-history.component';
 import type { WorkflowStep } from '../../core/models/workflow.types';
 import { SignalHandlers } from './components/signal-handlers/signal-handlers.component';
 import type { AuthoringDraftRequest } from '@runloom/studio-platform';
@@ -59,6 +60,7 @@ import {
 
 @Component({
   imports: [
+    PublishHistoryComponent,
     SignalHandlers,
     CommonModule,
     FormsModule,
@@ -675,7 +677,12 @@ export class App implements OnInit, OnDestroy {
     return false;
   }
 
+  get workflowRetired(): boolean {
+    return this.definitions.some(item => item.id === this.definition.id && item.retired);
+  }
+
   get publishLabel(): string {
+    if (this.workflowRetired) return this.definition.version ? `Retired v${this.definition.version}` : 'Retired · Draft';
     return this.definition.version > 0 ? `Published v${this.definition.version}` : 'Draft';
   }
 

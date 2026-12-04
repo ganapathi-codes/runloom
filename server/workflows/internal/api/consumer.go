@@ -207,10 +207,17 @@ func (g *Gateway) consumerWorkflows(w http.ResponseWriter, r *http.Request, s *S
 			return cerror(404, "not_found", "Workflow not found.")
 		}
 	}
+	retired, err := s.modules.Catalog.Retirements(r.Context())
+	if err != nil {
+		return err
+	}
 	items := []map[string]any{}
 	grants := append([]consumer.Grant(nil), a.Grants...)
 	sort.Slice(grants, func(i, j int) bool { return grants[i].DefinitionID < grants[j].DefinitionID })
 	for _, grant := range grants {
+		if _, ok := retired[grant.DefinitionID]; ok {
+			continue
+		}
 		if selected != "" && selected != grant.DefinitionID {
 			continue
 		}
@@ -305,6 +312,13 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 	}
 	prepared, err := s.prepareRun(r, value, body.Input)
 	if err != nil {
+		if errors.Is(err, store.ErrRetired) {
+			if prior, ok := l.Runs[id]; ok && prior.TemporalRunID != "" {
+				writeJSON(w, 202, map[string]any{"id": id, "definition_id": body.DefinitionID, "version": body.Version, "status": prior.Status})
+				return nil
+			}
+			return cerror(409, "workflow_retired", "The workflow or a pinned child is retired.")
+		}
 		if errors.Is(err, definition.ErrMissingEnvironment) {
 			return cerror(422, "invalid_workflow", err.Error())
 		}

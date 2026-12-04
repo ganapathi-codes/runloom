@@ -112,6 +112,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/studio/definitions/{id}/history", s.definitionHistory)
 	s.mux.HandleFunc("GET /api/v1/studio/definitions/{id}/commits/{commit}", s.getDefinitionCommit)
 	s.mux.HandleFunc("POST /api/v1/studio/definitions/{id}/commits/{commit}/restore", s.restoreDefinitionCommit)
+	s.mux.HandleFunc("POST /api/v1/studio/definitions/{id}/retire", s.retireDefinition)
 	s.mux.HandleFunc("POST /api/v1/studio/definitions/{id}/publish", s.publishDefinition)
 	s.mux.HandleFunc("POST /api/v1/studio/runs", s.startRun)
 	s.mux.HandleFunc("POST /api/v1/studio/definitions/{id}/test", s.testWorkflow)
@@ -345,7 +346,12 @@ func (s *Server) definitionHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"definition_id": summary.ID, "latest_version": summary.LatestVersion, "published_versions": summary.PublishedVersions, "commits": commits})
+	publishes, err := s.modules.Catalog.ListPublishes(summary.ID)
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"retired": summary.Retired, "schedule_pause_pending": summary.SchedulePausePending, "publishes": publishes, "definition_id": summary.ID, "latest_version": summary.LatestVersion, "published_versions": summary.PublishedVersions, "commits": commits})
 }
 
 func (s *Server) getDefinitionCommit(w http.ResponseWriter, r *http.Request) {
@@ -434,6 +440,41 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) retireDefinition(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Through *int `json:"through_version"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil || body.Through == nil || *body.Through < 0 {
+		writeError(w, 400, fmt.Errorf("nonnegative through_version required"))
+		return
+	}
+	id := r.PathValue("id")
+	finish, ok := s.guardDefinitionWrite(w, r, id)
+	if !ok {
+		return
+	}
+	defer finish()
+	err := s.modules.Catalog.RetirePublished(r.Context(), id, *body.Through)
+	if errors.Is(err, store.ErrReleaseChanged) {
+		writeError(w, 409, err)
+		return
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if err := s.pauseRetiredSchedules(r.Context(), r.Header.Get("X-Runloom-Team"), id); err != nil {
+		writeScheduleError(w, err)
+		return
+	}
+	if err := s.modules.Catalog.CompleteSchedulePauses(r.Context(), id); err != nil {
+		writeError(w, 503, err)
+		return
+	}
+	s.audit(store.AuditEvent{DefinitionID: id, EventType: "definition.retired", Actor: requestActor(r, "api-user"), Payload: map[string]any{"through_version": *body.Through}})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) publishDefinition(w http.ResponseWriter, r *http.Request) {
@@ -833,6 +874,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrRetired) {
+		writeError(w, 409, err)
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, err)
 		return

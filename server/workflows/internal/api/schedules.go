@@ -149,6 +149,16 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
+	// Recheck after creation to cover a concurrent retirement and schedule-list visibility lag.
+	handle := s.temporal.ScheduleClient().GetHandle(ctx, id)
+	if err := s.allowScheduleStart(ctx, handle); err != nil {
+		if pauseErr := handle.Pause(ctx, client.SchedulePauseOptions{Note: "Admission check failed"}); pauseErr != nil {
+			writeScheduleError(w, pauseErr)
+			return
+		}
+		writeStoreError(w, err)
+		return
+	}
 	s.audit(store.AuditEvent{DefinitionID: value.ID, EventType: "schedule.created", Actor: requestActor(r, "api-user"), Payload: map[string]any{"schedule_id": id, "definition_version": value.Version, "name": body.Name}})
 	writeJSON(w, 201, scheduleView{ID: id, scheduleRequest: body, NextRuns: []time.Time{}, RecentRuns: []string{}})
 }
@@ -254,6 +264,16 @@ func (s *Server) changeSchedule(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	if r.Method == http.MethodDelete {
 		action = "delete"
+	}
+	if action == "resume" || action == "trigger" {
+		if err := s.allowScheduleStart(ctx, handle); err != nil {
+			if errors.Is(err, store.ErrRetired) {
+				writeStoreError(w, err)
+			} else {
+				writeScheduleError(w, err)
+			}
+			return
+		}
 	}
 	switch action {
 	case "pause":

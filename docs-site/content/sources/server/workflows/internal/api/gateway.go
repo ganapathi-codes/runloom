@@ -269,7 +269,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/studio/")
-	if r.Method == "GET" && (path == "runs" || strings.HasPrefix(path, "runs/") || path == "audit" || path == "schedules" || strings.HasPrefix(path, "schedules/")) && !sensitiveRunAccess(role) {
+	if r.Method == "GET" && (path == "audit" || path == "schedules" || strings.HasPrefix(path, "schedules/")) && !sensitiveRunAccess(role) {
 		writeError(w, 403, fmt.Errorf("sensitive execution data access requires an authorized role"))
 		return
 	}
