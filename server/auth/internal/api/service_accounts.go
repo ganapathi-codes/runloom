@@ -51,7 +51,7 @@ func (g *Gateway) serviceAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if g.ConsumerProvider == nil {
-		writeError(w, 503, fmt.Errorf("service-account provisioning is not configured"))
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "Service-account provisioning is not configured in Auth."})
 		return
 	}
 	var policy consumer.Policy
@@ -114,8 +114,12 @@ func (g *Gateway) serviceAccounts(w http.ResponseWriter, r *http.Request) {
 			a = current
 			return nil
 		})
-		if providerErr != nil || err != nil {
-			writeError(w, 503, fmt.Errorf("service account provisioning incomplete; revoke this account and create a new one"))
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "Auth could not finalize the service-account record. Refresh the account list and revoke the incomplete account before retrying."})
+			return
+		}
+		if providerErr != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": consumer.ProvisioningDetail(providerErr) + ". Refresh the account list and revoke the failed account before retrying."})
 			return
 		}
 		writeJSON(w, 201, map[string]any{"account": a, "client_id": a.ClientID, "client_secret": secret})

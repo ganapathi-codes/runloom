@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -25,6 +27,33 @@ type Keycloak struct {
 	HTTP                                           *http.Client
 }
 
+var (
+	errProvisionerAuth       = errors.New("Keycloak rejected the Runloom provisioner credential; verify the mounted secret and client ID")
+	errProvisionerForbidden  = errors.New("Keycloak denied the Runloom provisioner access; verify its realm-management client roles")
+	errProvisionerCredential = errors.New("Auth could not read the Runloom provisioner credential; verify its mounted secret")
+)
+
+type missingScope string
+
+func (s missingScope) Error() string {
+	return fmt.Sprintf("Keycloak is missing the %q client scope; ask the operator to synchronize the Runloom scopes", string(s))
+}
+
+// Only return diagnostics derived from known configuration or HTTP status.
+// Provider responses and arbitrary errors may contain credential material.
+func ProvisioningDetail(err error) string {
+	var scope missingScope
+	if errors.As(err, &scope) && slices.Contains(Scopes, string(scope)) {
+		return scope.Error()
+	}
+	for _, known := range []error{errProvisionerAuth, errProvisionerForbidden, errProvisionerCredential} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return "Keycloak could not finish provisioning the service account"
+}
+
 func (k *Keycloak) httpClient() *http.Client {
 	if k.HTTP != nil {
 		return k.HTTP
@@ -34,7 +63,7 @@ func (k *Keycloak) httpClient() *http.Client {
 func (k *Keycloak) token(ctx context.Context) (string, error) {
 	raw, err := os.ReadFile(k.SecretFile)
 	if err != nil {
-		return "", fmt.Errorf("identity provisioning credentials unavailable")
+		return "", errProvisionerCredential
 	}
 	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {k.ClientID}, "client_secret": {strings.TrimSpace(string(raw))}}
 	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(k.BaseURL, "/")+"/realms/"+url.PathEscape(k.Realm)+"/protocol/openid-connect/token", strings.NewReader(form.Encode()))
@@ -49,6 +78,9 @@ func (k *Keycloak) token(ctx context.Context) (string, error) {
 	defer resp.Body.Close()
 	var result struct {
 		AccessToken string `json:"access_token"`
+	}
+	if resp.StatusCode == 400 || resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return "", errProvisionerAuth
 	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result) != nil || result.AccessToken == "" {
 		return "", fmt.Errorf("identity provisioning authentication failed")
@@ -79,6 +111,9 @@ func (k *Keycloak) call(ctx context.Context, method, path string, body any, out 
 	}
 	defer resp.Body.Close()
 	// Never propagate a provider body: it may contain credentials or bearer tokens.
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, errProvisionerForbidden
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("identity provisioning failed (HTTP %d)", resp.StatusCode)
 	}
@@ -111,7 +146,7 @@ func (k *Keycloak) Create(ctx context.Context, id, generation, secret string, sc
 			}
 		}
 		if !found {
-			return "", "", fmt.Errorf("execution scopes are not configured in Keycloak")
+			return "", "", missingScope(scope)
 		}
 	}
 	body := map[string]any{"clientId": id, "enabled": true, "protocol": "openid-connect", "publicClient": false, "clientAuthenticatorType": "client-secret", "secret": secret, "serviceAccountsEnabled": true, "standardFlowEnabled": false, "implicitFlowEnabled": false, "directAccessGrantsEnabled": false, "fullScopeAllowed": false, "defaultClientScopes": append([]string{"basic"}, scopes...), "optionalClientScopes": []string{}, "protocolMappers": k.mappers(generation), "attributes": map[string]string{"access.token.lifespan": "300", "client_credentials.use_refresh_token": "false"}}
@@ -129,7 +164,10 @@ func (k *Keycloak) Create(ctx context.Context, id, generation, secret string, sc
 		ID string `json:"id"`
 	}
 	_, err = k.call(ctx, "GET", "/clients/"+url.PathEscape(providerID)+"/service-account-user", nil, &user)
-	if err != nil || user.ID == "" {
+	if err != nil {
+		return providerID, "", err
+	}
+	if user.ID == "" {
 		return providerID, "", fmt.Errorf("could not bind service account identity")
 	}
 	return providerID, user.ID, nil

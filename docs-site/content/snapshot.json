@@ -61,7 +61,7 @@
   },
   "docs/consumer-api.md": {
     "destination": "content/imported/consumer-api.md",
-    "sha256": "662c19fbc694410ced35c434a6c0c80d6f3d65ede3221285be543336a0ac62ef"
+    "sha256": "6766f494fe205e309c5c7b4e895fa072149fc601102214b8e1b0a7a10b22a1ef"
   },
   "docs/studio-api.md": {
     "destination": "content/imported/studio-api.md",
@@ -213,7 +213,7 @@
   },
   "server/auth/internal/api/service_accounts.go": {
     "destination": "content/sources/server/auth/internal/api/service_accounts.go",
-    "sha256": "39b171fab672ec590d9778d5f3e5dc5bd9af07bd161f206179607ce496b85934"
+    "sha256": "b8ac3cb8810c7e2fb39e1d521f73c22f1d6ae0e25f5ac6e87acf40c31675da41"
   },
   "server/workflows/internal/api/consumer_test.go": {
     "destination": "content/sources/server/workflows/internal/api/consumer_test.go",

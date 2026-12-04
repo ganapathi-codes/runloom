@@ -212,7 +212,7 @@ Local setup uses the public development administrator for first creation and rem
 Hosted deployments and custom local credentials use the operator procedure below. The local shortcut does not apply to staging or production.
 
 1. Start Keycloak using the existing deployment. Obtain a short-lived realm-admin access token using your organization's administrative login process, and save it in a private `0600` file outside the repository. The bootstrap needs permission to create client scopes/clients and assign the realm-management client roles. Never put tokens in URLs, command-line values, screenshots or logs.
-2. Run the operator bootstrap once. It creates the four execution client scopes if absent, then creates `runloom-provisioner` with client-management roles (`manage-clients`, `view-clients`, `query-clients`). It generates a random provisioner secret, saves it to a new `0600` file, and never prints the value. Existing output files are not overwritten. On partial failure, inspect the named client and output file before retrying; the script deliberately does not delete or rotate existing identities.
+2. Run the operator bootstrap once. It creates the Runloom execution client scopes if absent, then creates `runloom-provisioner` with client-management roles (`manage-clients`, `view-clients`, `query-clients`). It generates a random provisioner secret, saves it to a new `0600` file, and never prints the value. Existing output files are not overwritten. On partial failure, inspect the named client and output file before retrying; the script deliberately does not delete or rotate existing identities.
 
 ```sh
 node scripts/setup-consumer-auth.mjs \
@@ -231,7 +231,14 @@ node scripts/setup-consumer-auth.mjs \
 | `RUNLOOM_KEYCLOAK_PROVISIONER_CLIENT_ID` | `runloom-provisioner` |
 | `RUNLOOM_KEYCLOAK_PROVISIONER_SECRET_FILE` | Read-only file containing the provisioner secret; there is no secret-valued environment variable |
 
-Keycloak must retain its `basic` scope for service-account subjects. The bootstrap adds `workflows:read`, `runs:start`, `runs:read`, `runs:cancel` and `runs:callback` scopes without replacing existing realm or Studio configuration. New consumer clients have browser, implicit and password grants disabled and refresh tokens disabled. Only selected execution scopes are assigned. Provisioning uses the Keycloak Admin REST API; Runloom never retrieves an existing consumer secret from that API.
+If Studio reports that a client scope is missing from an existing hosted realm, run the following command from the Runloom repository with a short-lived administrator token authorized to manage client scopes. Substitute your Keycloak base URL, realm and private token file. The command creates missing Runloom scopes and can be repeated. It preserves clients and their credentials. After it succeeds, refresh **Management → Service accounts**, revoke the failed account, and create credentials again.
+
+```sh
+node scripts/setup-consumer-auth.mjs --scopes-only \
+  https://identity.example.com/auth runloom /private/path/admin-access-token
+```
+
+Keycloak must retain its `basic` scope for service-account subjects. The bootstrap adds `workflows:read`, `runs:start`, `runs:read`, `runs:cancel`, `runs:callback` and `mcp:access` scopes without replacing existing realm or Studio configuration. New consumer clients have browser, implicit and password grants disabled and refresh tokens disabled. Only selected execution scopes are assigned. Provisioning uses the Keycloak Admin REST API; Runloom never retrieves an existing consumer secret from that API.
 
 ## Docker Compose and Helm
 

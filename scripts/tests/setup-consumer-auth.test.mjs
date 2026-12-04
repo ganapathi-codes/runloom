@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { setup } from '../setup-consumer-auth.mjs';
+import { setup, syncScopes } from '../setup-consumer-auth.mjs';
 
 test('operator bootstrap creates or restores a missing client without rewriting a saved credential', async t => {
   for (const reuseCredential of [false, true]) {
@@ -57,4 +57,34 @@ test('operator bootstrap creates or restores a missing client without rewriting 
       await rm(directory, {recursive: true, force: true});
     }
   }
+});
+
+test('existing realm repair creates only missing scopes and can be repeated', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'runloom-scope-repair-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const tokenFile = join(directory, 'token');
+  await writeFile(tokenFile, 'synthetic-admin-token', {mode: 0o600});
+  const scopes = ['workflows:read', 'runs:start', 'runs:read', 'runs:cancel', 'runs:callback'];
+  const created = [];
+  const server = createServer(async (req, res) => {
+    assert.equal(req.url, '/admin/realms/runloom/client-scopes');
+    assert.equal(req.headers.authorization, 'Bearer synthetic-admin-token');
+    if (req.method === 'GET') {
+      res.end(JSON.stringify(scopes.map(name => ({name}))));
+      return;
+    }
+    assert.equal(req.method, 'POST');
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const scope = JSON.parse(raw);
+    created.push(scope.name);
+    scopes.push(scope.name);
+    res.writeHead(201).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  await syncScopes(url, 'runloom', tokenFile);
+  await syncScopes(url, 'runloom', tokenFile);
+  assert.deepEqual(created, ['mcp:access']);
 });
