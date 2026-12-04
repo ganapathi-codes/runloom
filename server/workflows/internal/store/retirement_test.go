@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 
@@ -27,10 +28,20 @@ func TestWorkflowRetirement(t *testing.T) {
 			d := model.Definition{ID: "review", Name: "Review", SchemaVersion: "1.0", Steps: []model.Step{{ID: "finish", Type: "end"}}}
 			_, err := b.SaveDraft(d)
 			require.NoError(t, err)
-			for range 2 {
+			for i := range 2 {
+				d.Description = fmt.Sprintf("Revision %d", i)
+				_, err = b.SaveDraft(d)
+				require.NoError(t, err)
 				_, err = b.Publish(d.ID)
 				require.NoError(t, err)
 			}
+			again, created, err := b.PublishWithCommit(d.ID, CommitMeta{Actor: "different-editor", Message: "Retry publish"})
+			require.NoError(t, err)
+			require.False(t, created)
+			require.Equal(t, 2, again.Version)
+			history, err := b.ListPublishes(d.ID)
+			require.NoError(t, err)
+			require.Len(t, history, 2)
 			require.ErrorIs(t, b.RetirePublished(t.Context(), d.ID, 1), ErrReleaseChanged)
 			require.NoError(t, b.RetirePublished(t.Context(), d.ID, 2))
 			require.NoError(t, b.Close(context.Background()))
@@ -40,6 +51,9 @@ func TestWorkflowRetirement(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, before[d.ID].IsZero())
 			require.NoError(t, b.RetirePublished(t.Context(), d.ID, 2))
+			d.Description = "Changed after retirement"
+			_, err = b.SaveDraft(d)
+			require.NoError(t, err)
 			d, err = b.Publish(d.ID)
 			require.NoError(t, err)
 			require.Equal(t, 3, d.Version)

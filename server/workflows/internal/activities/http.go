@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -41,6 +42,8 @@ func publicIP(ip netip.Addr) bool {
 	return true
 }
 
+var errPrivateDestination = errors.New("API destination is not a public address")
+
 func publicDial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -52,7 +55,7 @@ func publicDial(ctx context.Context, network, address string) (net.Conn, error) 
 	}
 	for _, ip := range ips {
 		if !publicIP(ip) {
-			return nil, fmt.Errorf("API destination is not a public address")
+			return nil, errPrivateDestination
 		}
 	}
 	// Dial the validated address directly: no second DNS lookup / rebinding window.
@@ -105,6 +108,9 @@ func (a *HTTP) call(ctx context.Context, input model.HTTPActivityInput, client *
 		redactions = append(redactions, value, base64.StdEncoding.EncodeToString([]byte(value)), url.QueryEscape(value), url.PathEscape(value))
 	}
 	response, err := client.Do(request)
+	if errors.Is(err, errPrivateDestination) {
+		return fail(errPrivateDestination.Error())
+	}
 	if err != nil {
 		return nil, fmt.Errorf("external API connection failed")
 	}

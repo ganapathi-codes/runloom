@@ -500,12 +500,14 @@ func (s *Server) publishDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := requestActor(r, "api-user")
-	value, err := s.modules.Catalog.PublishWithCommit(r.PathValue("id"), store.CommitMeta{Actor: actor, ActorName: actorDisplayName(r), Message: requestCommitMessage(r, "")})
+	value, created, err := s.modules.Catalog.PublishWithCommit(r.PathValue("id"), store.CommitMeta{Actor: actor, ActorName: actorDisplayName(r), Message: requestCommitMessage(r, "")})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	s.audit(store.AuditEvent{DefinitionID: value.ID, EventType: "definition.published", Actor: actor, Payload: map[string]any{"version": value.Version}})
+	if created {
+		s.audit(store.AuditEvent{DefinitionID: value.ID, EventType: "definition.published", Actor: actor, Payload: map[string]any{"version": value.Version}})
+	}
 	writeJSON(w, http.StatusOK, value)
 }
 

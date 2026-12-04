@@ -927,7 +927,7 @@ export function studioSpec(workflow, schedule) {
       result: ref('WorkflowDefinition'),
       parameters: [edit, commit],
       description:
-        'Invalid drafts return 422. Publication validates nodes, schemas, mappings, child dependencies and team-local prompt references. Failure leaves previous published versions intact and creates no new published version.',
+        'Invalid drafts return 422. Publication validates nodes, schemas, mappings, child dependencies and team-local prompt references. An unchanged definition returns the latest published version without a new publish commit or event. Failure leaves previous published versions intact and creates no new published version.',
     },
   );
   add(

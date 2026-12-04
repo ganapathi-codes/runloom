@@ -22,7 +22,7 @@ type Catalog interface {
 	SaveDraft(model.Definition) (model.Definition, error)
 	CommitDraft(model.Definition, CommitMeta) (model.Definition, DefinitionCommit, error)
 	Publish(string) (model.Definition, error)
-	PublishWithCommit(string, CommitMeta) (model.Definition, error)
+	PublishWithCommit(string, CommitMeta) (model.Definition, bool, error)
 	Get(string, *int) (model.Definition, error)
 	List() ([]Summary, error)
 	VisitDefinitions(context.Context, func(model.Definition) error) error

@@ -150,25 +150,27 @@ func (s *MongoStore) CommitDraft(value model.Definition, meta CommitMeta) (model
 }
 
 func (s *MongoStore) Publish(id string) (model.Definition, error) {
-	return s.PublishWithCommit(id, CommitMeta{Actor: "system"})
-}
-
-func (s *MongoStore) PublishWithCommit(id string, meta CommitMeta) (model.Definition, error) {
-	var value model.Definition
-	err := s.transaction(func(ctx context.Context) error {
-		var err error
-		value, err = s.publishWithCommit(ctx, id, meta)
-		return err
-	})
+	value, _, err := s.PublishWithCommit(id, CommitMeta{Actor: "system"})
 	return value, err
 }
 
-func (s *MongoStore) publishWithCommit(ctx context.Context, id string, meta CommitMeta) (model.Definition, error) {
+func (s *MongoStore) PublishWithCommit(id string, meta CommitMeta) (model.Definition, bool, error) {
+	var value model.Definition
+	var created bool
+	err := s.transaction(func(ctx context.Context) error {
+		var err error
+		value, created, err = s.publishWithCommit(ctx, id, meta)
+		return err
+	})
+	return value, created && err == nil, err
+}
+
+func (s *MongoStore) publishWithCommit(ctx context.Context, id string, meta CommitMeta) (model.Definition, bool, error) {
 	var draft bson.M
 	if err := s.definitions.FindOne(ctx, bson.M{"definition_id": id, "version": 0}).Decode(&draft); errors.Is(err, mongo.ErrNoDocuments) {
-		return model.Definition{}, ErrNotFound
+		return model.Definition{}, false, ErrNotFound
 	} else if err != nil {
-		return model.Definition{}, err
+		return model.Definition{}, false, err
 	}
 	latest := 0
 	var published bson.M
@@ -176,34 +178,48 @@ func (s *MongoStore) publishWithCommit(ctx context.Context, id string, meta Comm
 	if err == nil {
 		latest = intValue(published["version"])
 	} else if !errors.Is(err, mongo.ErrNoDocuments) {
-		return model.Definition{}, err
+		return model.Definition{}, false, err
 	}
 	var value model.Definition
 	if err := fromJSONValue(draft["body"], &value); err != nil {
-		return value, err
+		return value, false, err
 	}
 	value.Version = latest + 1
 	value, err = definition.Normalize(value)
 	if err != nil {
-		return value, err
+		return value, false, err
+	}
+	if latest > 0 {
+		var previous model.Definition
+		if err := fromJSONValue(published["body"], &previous); err != nil {
+			return value, false, err
+		}
+		if samePublication(value, previous) {
+			return previous, false, nil
+		}
+	}
+	// Touch the shared draft before allocating a version so concurrent publishers
+	// hit a retryable transaction write conflict and re-read the winning version.
+	if _, err = s.definitions.UpdateOne(ctx, bson.M{"definition_id": id, "version": 0}, bson.M{"$inc": bson.M{"publish_sequence": 1}}); err != nil {
+		return value, false, err
 	}
 	body, err := jsonDocument(value)
 	if err != nil {
-		return value, err
+		return value, false, err
 	}
 	_, err = s.definitions.InsertOne(ctx, bson.M{"definition_id": id, "version": value.Version, "body": body, "created_at": utcNow()})
 	if mongo.IsDuplicateKeyError(err) {
-		return value, fmt.Errorf("published versions are immutable")
+		return value, false, fmt.Errorf("published versions are immutable")
 	}
 	if err != nil {
-		return value, err
+		return value, false, err
 	}
 	version := value.Version
 	if meta.Message == "" {
 		meta.Message = fmt.Sprintf("Published version %d", version)
 	}
 	_, err = s.insertCommit(ctx, value, meta, "publish", &version, "")
-	return value, err
+	return value, err == nil, err
 }
 
 func (s *MongoStore) Get(id string, version *int) (model.Definition, error) {

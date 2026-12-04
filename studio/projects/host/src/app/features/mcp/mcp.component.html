@@ -95,17 +95,20 @@
         @if (tab() === 'My connections') {
           <div class="row">
             <p>Personal access is {{ p.enabled ? 'enabled' : 'disabled' }} for this team.</p>
-            <button [disabled]="busy()" (click)="toggle()">
+            <button class="action" [class.primary]="!p.enabled" [disabled]="busy()" (click)="toggle()">
               {{ p.enabled ? 'Disable access' : 'Enable for me' }}
             </button>
           </div>
         }
-        @if (tab() === 'Service accounts' && !accounts().length) {
-          <p>
-            Enable the <code>mcp:access</code> scope on a
-            <a routerLink="/management/service-accounts">service account</a> to create a connection.
-          </p>
-        } @else if (tab() === 'Service accounts' || p.enabled) {
+        @if (tab() === 'Service accounts') {
+          <div class="row">
+            <a class="action" routerLink="/management/service-accounts" [queryParams]="{ purpose: 'mcp' }">Create MCP service account</a>
+            @if (!accounts().length) {
+              <p>Create a service account before connecting a client.</p>
+            }
+          </div>
+        }
+        @if (tab() === 'Service accounts' ? accounts().length : p.enabled) {
           <form (ngSubmit)="create()">
             <fieldset [disabled]="busy()">
               <legend>New connection</legend>
@@ -147,6 +150,10 @@
               </div>
               <fieldset class="permissions">
                 <legend>Permissions</legend>
+                <label class="select-all"><input type="checkbox"
+                  [checked]="p.permissions.length > 0 && selected.size === p.permissions.length"
+                  [indeterminate]="selected.size > 0 && selected.size < p.permissions.length"
+                  (change)="selectAll(p.permissions, $any($event.target).checked)" />Select all permissions</label>
                 @for (scope of p.permissions; track scope) {
                   <label
                     ><input
@@ -160,6 +167,7 @@
                 }
               </fieldset>
               <button
+                class="action primary"
                 type="submit"
                 [disabled]="
                   !name.trim() ||

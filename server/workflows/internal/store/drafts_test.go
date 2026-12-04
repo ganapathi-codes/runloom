@@ -41,7 +41,35 @@ func exerciseInvalidDrafts(t *testing.T, b Backend) {
 	require.NoError(t, err)
 	published, err := b.Publish(d.ID)
 	require.NoError(t, err)
-	require.Equal(t, 2, published.Version)
+	require.Equal(t, first.Version, published.Version, "restored content matches the latest published version")
+	d.Name = "Changed content"
+	_, err = b.SaveDraft(d)
+	require.NoError(t, err)
+	type outcome struct {
+		version int
+		created bool
+		err     error
+	}
+	results := make(chan outcome, 5)
+	for range cap(results) {
+		go func() {
+			v, created, err := b.PublishWithCommit(d.ID, CommitMeta{Actor: "editor"})
+			results <- outcome{v.Version, created, err}
+		}()
+	}
+	createdCount := 0
+	for range cap(results) {
+		result := <-results
+		require.NoError(t, result.err)
+		require.Equal(t, 2, result.version)
+		if result.created {
+			createdCount++
+		}
+	}
+	require.Equal(t, 1, createdCount)
+	publishedHistory, err := b.ListPublishes(d.ID)
+	require.NoError(t, err)
+	require.Len(t, publishedHistory, 2)
 	d.ID = "../unsafe"
 	_, err = b.SaveDraft(d)
 	require.Error(t, err)

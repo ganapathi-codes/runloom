@@ -15,12 +15,13 @@ await page.route('**/api/**', async route => {
   if (path === '/api/v1/auth/config') return route.fulfill({ status: 503, json: {} });
   if (path === '/api/v1/health') return route.fulfill({ json: { temporal: true, database: true } });
   if (path === '/api/v1/studio/projects') return route.fulfill({ json: [{ id: 'default', name: 'General' }] });
-  if (path === '/api/v1/studio/definitions') return route.fulfill({ json: [{ id: 'main', name: 'Published main', latest_version: 3, published_kind: 'main' }, { id: 'child', name: 'Child', latest_version: 1, published_kind: 'child' }] });
+  if (path === '/api/v1/studio/definitions') return route.fulfill({ json: [{ id: 'main', name: 'Published main', latest_version: 3, published_versions: [1, 3], published_kind: 'main' }, { id: 'child', name: 'Child', latest_version: 1, published_kind: 'child' }] });
   if (path.startsWith('/api/v1/studio/definitions/')) return route.fulfill({ json: { schema_version: '1.0', id: 'main', name: 'Published main', kind: 'main', version: 3, trigger: { type: 'manual' }, steps: [], input_schema: { type: 'object' } } });
+  if (path.endsWith('/mcp/access/status')) return route.fulfill({ json: { enabled: true, connections: [], permissions: ['drafts:read', 'drafts:write'], events: [] } });
   if (path.endsWith('/service-accounts')) {
     if (method === 'GET') return route.fulfill({ json: accounts });
     createBody = route.request().postDataJSON();
-    const account = { ...createBody, client_id: 'synthetic-client-id', status: 'active' };
+    const account = { ...createBody, client_id: accounts.length ? 'synthetic-authoring-client-id' : 'synthetic-client-id', status: 'active' };
     accounts.push(account);
     return route.fulfill({ status: 201, json: { account, client_id: account.client_id, client_secret: firstSecret } });
   }
@@ -55,11 +56,14 @@ try {
   const picker = page.getByLabel('Published main workflow', { exact: true });
   assert.equal(await picker.locator('option[value="child"]').count(), 0);
   await picker.selectOption('main');
+  await page.locator('summary').filter({hasText:'Allowed versions'}).click();
+  await page.getByRole('checkbox', {name:'Version 1', exact:true}).check();
+  assert.equal(await page.getByRole('checkbox', {name:'Version 2', exact:true}).count(), 0);
   await page.getByRole('button', { name: 'Create credentials', exact: true }).click();
   const secret = page.getByRole('textbox', { name: 'Service account client secret', exact: true });
   await secret.waitFor();
   assert.equal(await secret.inputValue(), firstSecret);
-  assert.deepEqual(createBody.grants, [{ definition_id: 'main', versions: [3], input_fields: [], output_fields: [] }]);
+  assert.deepEqual(createBody.grants, [{ definition_id: 'main', versions: [1, 3], input_fields: [], output_fields: [] }]);
   assert(!createBody.scopes.includes('runs:cancel'));
   assert.equal(await page.getByRole('button', { name: 'Rotate secret', exact: true }).isDisabled(), true);
   const persisted = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }));
@@ -93,7 +97,24 @@ try {
   await page.getByRole('dialog').getByTestId('dialog-confirm').click();
   await page.getByText(/Status: revoked/).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Rotate secret', exact: true }).isDisabled(), true);
+  await page.getByRole('button', {name: 'MCP', exact: true}).click();
+  const permissions = page.getByRole('checkbox', {name:'Select all permissions'});
+  await permissions.check();
+  await page.getByLabel('drafts:write', {exact:true}).uncheck();
+  await page.locator('.select-all input:indeterminate').waitFor();
+  await permissions.check();
+  await page.waitForFunction(() => document.querySelectorAll('.permissions input:checked').length === 3);
+  await permissions.uncheck();
+  await page.waitForFunction(() => document.querySelectorAll('.permissions input:checked').length === 0);
+  await page.getByRole('navigation', {name:'MCP settings'}).getByRole('button', {name:'Service accounts'}).click();
+  await page.getByRole('link', {name:'Create MCP service account'}).click();
+  await page.getByLabel('Service account name').fill('Authoring only');
+  assert.equal(await page.getByLabel('mcp:access', {exact:true}).isChecked(), true);
+  await page.getByRole('button', {name:'Create credentials'}).click();
+  await secret.waitFor();
+  assert.deepEqual(createBody.grants, []);
+  assert.deepEqual(createBody.scopes, ['mcp:access']);
   assert.deepEqual(errors, []);
-  console.log('PASS service-account grants, secret reveal-once, no browser persistence, rotation and revocation');
+  console.log('PASS published version selection, credential lifecycle, MCP scope selection and authoring-only account creation');
 } catch (error) { console.error('Browser runtime errors:', errors); throw error; }
 finally { await browser.close(); }

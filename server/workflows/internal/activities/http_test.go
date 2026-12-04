@@ -63,6 +63,7 @@ func TestHTTPNetworkPolicy(t *testing.T) {
 	require.ErrorContains(t, err, "not a public")
 	_, err = (&HTTP{}).Call(context.Background(), model.HTTPActivityInput{Request: model.HTTPRequest{URL: "https://127.0.0.1/secret", Method: "GET"}})
 	require.Error(t, err)
+	require.ErrorContains(t, err, "not a public address")
 	require.NotContains(t, err.Error(), "/secret")
 }
 

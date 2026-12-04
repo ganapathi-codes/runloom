@@ -76,3 +76,29 @@ th {
 small {
   display: block;
 }
+
+.permissions .select-all {
+  grid-column: 1 / -1;
+  padding-bottom: .5rem;
+  border-bottom: 1px solid var(--rl-divider);
+  font-weight: 600;
+}
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.5rem;
+  padding: 0 .95rem;
+  border: 1px solid var(--rl-border);
+  border-radius: .5rem;
+  color: var(--rl-ink);
+  background: var(--rl-surface);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.action.primary { background: var(--rl-accent); border-color: var(--rl-accent); color: var(--rl-on-accent); }
+.action.primary:enabled:hover { background: var(--rl-accent-hover); }
+.action:focus-visible { outline: 2px solid var(--rl-accent); outline-offset: 3px; }
+.action:disabled { opacity: .55; cursor: default; }

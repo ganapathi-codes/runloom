@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,18 @@ import (
 	"github.com/example/runloom/workflows/internal/usage"
 	"github.com/google/uuid"
 )
+
+// Compare the stored JSON contract, including authoring metadata. The server
+// assigns the version and JSON omitempty makes empty and absent fields equivalent.
+func samePublication(candidate, previous model.Definition) bool {
+	candidate.Version = previous.Version
+	left, err := json.Marshal(candidate)
+	if err != nil {
+		return false
+	}
+	right, err := json.Marshal(previous)
+	return err == nil && bytes.Equal(left, right)
+}
 
 var ErrNotFound = errors.New("definition not found")
 
@@ -146,19 +159,20 @@ func (s *Store) CommitDraft(value model.Definition, meta CommitMeta) (model.Defi
 }
 
 func (s *Store) Publish(id string) (model.Definition, error) {
-	return s.PublishWithCommit(id, CommitMeta{Actor: "system"})
+	value, _, err := s.PublishWithCommit(id, CommitMeta{Actor: "system"})
+	return value, err
 }
 
-func (s *Store) PublishWithCommit(id string, meta CommitMeta) (model.Definition, error) {
+func (s *Store) PublishWithCommit(id string, meta CommitMeta) (model.Definition, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	draft, err := s.read(s.draftPath(id))
 	if err != nil {
-		return draft, err
+		return draft, false, err
 	}
 	versions, err := s.versions(id)
 	if err != nil {
-		return draft, err
+		return draft, false, err
 	}
 	next := 1
 	if len(versions) > 0 {
@@ -167,21 +181,32 @@ func (s *Store) PublishWithCommit(id string, meta CommitMeta) (model.Definition,
 	draft.Version = next
 	normalized, err := definition.Normalize(draft)
 	if err != nil {
-		return normalized, err
+		return normalized, false, err
+	}
+	if len(versions) > 0 {
+		previous, err := s.read(filepath.Join(s.definitionDir(id), fmt.Sprintf("v%d.json", next-1)))
+		if err != nil {
+			return normalized, false, err
+		}
+		if samePublication(normalized, previous) {
+			return previous, false, nil
+		}
 	}
 	path := filepath.Join(s.definitionDir(id), fmt.Sprintf("v%d.json", next))
 	if _, err := os.Stat(path); err == nil {
-		return normalized, fmt.Errorf("published versions are immutable")
+		return normalized, false, fmt.Errorf("published versions are immutable")
 	}
 	if err := s.write(path, normalized); err != nil {
-		return normalized, err
+		return normalized, false, err
 	}
 	version := normalized.Version
 	if meta.Message == "" {
 		meta.Message = fmt.Sprintf("Published version %d", version)
 	}
-	_, err = s.createCommitLocked(normalized, meta, "publish", &version, "")
-	return normalized, err
+	if _, err = s.createCommitLocked(normalized, meta, "publish", &version, ""); err != nil {
+		return normalized, false, errors.Join(err, os.Remove(path))
+	}
+	return normalized, true, nil
 }
 
 func (s *Store) Get(id string, version *int) (model.Definition, error) {

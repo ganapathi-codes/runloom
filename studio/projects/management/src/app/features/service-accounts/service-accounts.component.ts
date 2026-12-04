@@ -20,7 +20,6 @@ interface Grant {
   versions: number[];
   input_fields: string[];
   output_fields: string[];
-  versions_text?: string;
   input_text?: string;
   output_text?: string;
 }
@@ -57,7 +56,7 @@ export class ServiceAccounts implements OnChanges, OnDestroy {
   private readonly cd = inject(ChangeDetectorRef);
   private generation = 0;
   accounts: Account[] = [];
-  definitions: { id: string; name: string; latest_version: number; published_kind: string }[] = [];
+  definitions: { id: string; name: string; latest_version: number; published_versions: number[]; published_kind: string }[] = [];
   scopes = ['workflows:read', 'runs:start', 'runs:read', 'runs:cancel', 'runs:callback', 'mcp:access'];
   policy: Policy = this.emptyPolicy();
   editing = '';
@@ -69,7 +68,8 @@ export class ServiceAccounts implements OnChanges, OnDestroy {
   private emptyPolicy(): Policy {
     return {
       name: '',
-      scopes: ['workflows:read', 'runs:start', 'runs:read'],
+      scopes: new URLSearchParams(location.search).get('purpose') === 'mcp'
+        ? ['mcp:access'] : ['workflows:read', 'runs:start', 'runs:read'],
       grants: [],
       requests_per_minute: 60,
       max_concurrent_runs: 5,
@@ -150,15 +150,25 @@ export class ServiceAccounts implements OnChanges, OnDestroy {
   addGrant(): void {
     this.policy.grants.push({
       definition_id: '',
-      versions: [1],
+      versions: [],
       input_fields: [],
       output_fields: [],
     });
   }
   selectDefinition(grant: Grant, id: string): void {
     grant.definition_id = id;
-    grant.versions = [this.definitions.find((d) => d.id === id)?.latest_version || 1];
-    delete grant.versions_text;
+    const definition = this.definitions.find(d => d.id === id);
+    grant.versions = definition ? [definition.latest_version] : [];
+  }
+  availableVersions(grant: Grant): number[] {
+    const definition = this.definitions.find(d => d.id === grant.definition_id);
+    return [...new Set([...(definition?.published_versions || []), ...grant.versions])].sort((a, b) => b - a);
+  }
+  toggleVersion(grant: Grant, version: number, checked: boolean): void {
+    grant.versions = checked ? [...grant.versions, version].sort((a, b) => a - b) : grant.versions.filter(v => v !== version);
+  }
+  get incompleteGrants(): boolean {
+    return this.policy.grants.some(g => !g.definition_id || !g.versions.length);
   }
   edit(account: Account): void {
     if (this.credentials) return;
@@ -186,7 +196,7 @@ export class ServiceAccounts implements OnChanges, OnDestroy {
       ...this.policy,
       grants: this.policy.grants.map((g) => ({
         definition_id: g.definition_id,
-        versions: g.versions_text === undefined ? g.versions : split(g.versions_text).map(Number),
+        versions: g.versions,
         input_fields: g.input_text === undefined ? g.input_fields : split(g.input_text),
         output_fields: g.output_text === undefined ? g.output_fields : split(g.output_text),
       })),

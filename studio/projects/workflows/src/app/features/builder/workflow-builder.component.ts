@@ -1460,6 +1460,9 @@ export class App implements OnInit, OnDestroy {
       get destroyed() {
         return app.destroyed;
       },
+      get hasSavedDraft() {
+        return app.definitions.some(d => d.id === app.definition.id && d.has_draft);
+      },
       get hasUnsavedChanges() {
         return app.hasUnsavedChanges;
       },

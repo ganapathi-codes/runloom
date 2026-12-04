@@ -182,52 +182,63 @@ DO UPDATE SET body = EXCLUDED.body, created_at = CURRENT_TIMESTAMP`, normalized.
 }
 
 func (s *PostgresStore) Publish(id string) (model.Definition, error) {
-	return s.PublishWithCommit(id, CommitMeta{Actor: "system"})
+	value, _, err := s.PublishWithCommit(id, CommitMeta{Actor: "system"})
+	return value, err
 }
 
-func (s *PostgresStore) PublishWithCommit(id string, meta CommitMeta) (model.Definition, error) {
+func (s *PostgresStore) PublishWithCommit(id string, meta CommitMeta) (model.Definition, bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return model.Definition{}, err
+		return model.Definition{}, false, err
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext($1))`, id); err != nil {
-		return model.Definition{}, err
+		return model.Definition{}, false, err
 	}
 	var raw []byte
 	if err := tx.QueryRow(`SELECT body FROM runloom_definitions WHERE definition_id = $1 AND version = 0 FOR UPDATE`, id).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
-		return model.Definition{}, ErrNotFound
+		return model.Definition{}, false, ErrNotFound
 	} else if err != nil {
-		return model.Definition{}, err
+		return model.Definition{}, false, err
 	}
-	var latest int
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM runloom_definitions WHERE definition_id = $1`, id).Scan(&latest); err != nil {
-		return model.Definition{}, err
+	var previous model.Definition
+	var published []byte
+	err = tx.QueryRow(`SELECT body FROM runloom_definitions WHERE definition_id = $1 AND version > 0 ORDER BY version DESC LIMIT 1`, id).Scan(&published)
+	if err == nil {
+		if err = json.Unmarshal(published, &previous); err != nil {
+			return previous, false, err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return previous, false, err
 	}
 	var value model.Definition
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return value, err
+		return value, false, err
 	}
-	value.Version = latest + 1
+	value.Version = previous.Version + 1
 	value, err = definition.Normalize(value)
 	if err != nil {
-		return value, err
+		return value, false, err
+	}
+	if previous.Version > 0 && samePublication(value, previous) {
+		return previous, false, nil
 	}
 	body, err := json.Marshal(value)
 	if err != nil {
-		return value, err
+		return value, false, err
 	}
 	if _, err := tx.Exec(`INSERT INTO runloom_definitions (definition_id, version, body) VALUES ($1, $2, $3)`, id, value.Version, body); err != nil {
-		return value, err
+		return value, false, err
 	}
 	version := value.Version
 	if meta.Message == "" {
 		meta.Message = fmt.Sprintf("Published version %d", version)
 	}
 	if _, err := insertPostgresCommit(tx, value, meta, "publish", &version, ""); err != nil {
-		return value, err
+		return value, false, err
 	}
-	return value, tx.Commit()
+	err = tx.Commit()
+	return value, err == nil, err
 }
 
 func (s *PostgresStore) Get(id string, version *int) (model.Definition, error) {

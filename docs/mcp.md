@@ -21,8 +21,8 @@ The Model Context Protocol (MCP) lets a client discover Runloom node types, deve
 
 ## Connect a service account
 
-1. An administrator creates a service account with the `mcp:access` scope under **Management → Service accounts**. For an existing account whose immutable scopes omit MCP, create a separate account. Published execution also requires the corresponding consumer scopes and explicit workflow/version grants. An authoring-only account may have zero published grants.
-2. Under **MCP → Service accounts**, select the account, a project, permissions and expiry. Copy the connection ID from the table. The authoring project controls draft access. Published execution uses the account's version grants. Team configuration permissions apply to the whole team.
+1. In **MCP → Service accounts**, a team administrator selects **Create MCP service account**. The creation form preselects `mcp:access`. Choose published versions in **Allowed versions** when granting execution access. For an existing account whose immutable scopes omit MCP, create a separate account. Published execution also requires the corresponding consumer scopes and explicit workflow/version grants. An authoring-only account may have zero published grants.
+2. Under **MCP → Service accounts**, select the account, a project, permissions and expiry. Use **Select all permissions** to select or clear the available connection permissions. Copy the connection ID from the table. The authoring project controls draft access. Published execution uses the account's version grants. Team configuration permissions apply to the whole team.
 3. Obtain a Keycloak client-credentials token with the execution audience and the `mcp:access` scope. Use the [consumer authentication guide](consumer-api.md). For an externally managed realm, provision the new client scope before creating accounts that request it.
 4. Exchange that token at the same installation. The response contains an MCP-only bearer token valid for up to five minutes. Automations should cache it in memory and renew as needed. Expiry or revocation of the connection also stops access.
 

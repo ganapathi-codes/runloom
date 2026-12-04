@@ -11,6 +11,7 @@ interface WorkflowVersionsContext extends BuilderFeedback {
   readonly workflowProjectId: string;
   readonly destroyed: boolean;
   readonly hasUnsavedChanges: boolean;
+  readonly hasSavedDraft: boolean;
   draftValidationError: string;
   canSaveEditors(allowOpenInspector?: boolean): boolean;
   editSnapshot(): string;
@@ -83,7 +84,11 @@ export class WorkflowVersions {
   }
 
   async publish(): Promise<void> {
-    if (!(await this.save())) return;
+    if (this.context.hasUnsavedChanges || !this.context.hasSavedDraft || !this.context.ownsEdit) {
+      if (!(await this.save())) return;
+    } else if (this.saving || this.context.projectBusy || !this.context.canEditWorkflow || !this.context.canSaveEditors()) {
+      return;
+    }
     if (this.context.draftValidationError) { this.context.notify('Draft saved, but publishing is blocked: ' + this.context.draftValidationError, true); return; }
     const generation = this.context.documentGeneration;
     const snapshot = this.context.editSnapshot();

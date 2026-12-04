@@ -15,19 +15,25 @@ import (
 )
 
 func TestServiceAccountProvisioningDiagnostics(t *testing.T) {
-	const policy = `{"name":"Test","scopes":["mcp:access"],"grants":[],"requests_per_minute":60,"max_concurrent_runs":1}`
+	const mcpPolicy = `{"name":"Test","scopes":["mcp:access"],"grants":[],"requests_per_minute":60,"max_concurrent_runs":1}`
 	const path = "/api/v1/studio/orgs/org/teams/team/service-accounts"
 	for _, tc := range []struct {
 		name                     string
 		tokenStatus, scopeStatus int
 		want                     string
+		denyCreate               bool
 	}{
-		{"missing scope", 200, 200, `"mcp:access" client scope`},
-		{"rejected credential", 401, 0, "rejected the Runloom provisioner credential"},
-		{"insufficient permission", 200, 403, "denied the Runloom provisioner access"},
-		{"unknown provider error", 200, 500, "could not finish provisioning"},
+		{"missing scope", 200, 200, `"mcp:access" client scope`, false},
+		{"rejected credential", 401, 0, "rejected the Runloom provisioner credential", false},
+		{"insufficient permission", 200, 403, "denied the Runloom provisioner access", false},
+		{"provider error", 200, 500, "List realm client scopes: Keycloak returned HTTP 500", false},
+		{"read-only scope, create denied", 200, 200, "Create Keycloak client: Keycloak denied", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			policy := mcpPolicy
+			if tc.denyCreate {
+				policy = `{"name":"Read only","scopes":["runs:read"],"grants":[{"definition_id":"main","versions":[1]}],"requests_per_minute":60,"max_concurrent_runs":1}`
+			}
 			g := membershipGateway(t)
 			g.OpenTeam = func(context.Context, string) (store.Backend, error) { return workflowReferences{}, nil }
 			kc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,10 +44,16 @@ func TestServiceAccountProvisioningDiagnostics(t *testing.T) {
 				case "/admin/realms/test/client-scopes":
 					w.WriteHeader(tc.scopeStatus)
 					if tc.scopeStatus == 200 {
-						_, _ = w.Write([]byte(`[{"name":"workflows:read"}]`))
+						_, _ = w.Write([]byte(`[{"name":"runs:read"}]`))
 					} else {
 						_, _ = w.Write([]byte("synthetic-private-provider-body"))
 					}
+				case "/admin/realms/test/clients":
+					if !tc.denyCreate {
+						t.Error("unexpected client creation")
+					}
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte("synthetic-private-provider-body"))
 				default:
 					t.Errorf("unexpected provider request %s", r.URL.Path)
 					w.WriteHeader(404)

@@ -108,6 +108,10 @@ export class McpComponent {
     this.selected = new Set();
   }
 
+  selectAll(permissions: string[], checked: boolean) {
+    this.selected = new Set(checked ? permissions : []);
+  }
+
   private request<T>(team: string, method: string, url: string, body?: unknown) {
     return firstValueFrom(
       this.http.request<T>(method, url, { body, headers: { 'X-Runloom-Team': team } }),
