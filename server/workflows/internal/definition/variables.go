@@ -43,6 +43,15 @@ func VariableHints(d model.Definition, target string) ([]VariableHint, error) {
 		return nil, fmt.Errorf("variable analysis supports at most 500 nodes and 20 nesting levels")
 	}
 	base := []VariableHint{{Path: "env", Type: "object", Dynamic: true, Description: "Team variables captured when the run starts"}}
+	flattenSchema("run", map[string]any{
+		"type":        "object",
+		"description": "Active Temporal workflow metadata",
+		"properties": map[string]any{
+			"workflow_id":      map[string]any{"type": "string", "description": "Active Temporal Workflow ID"},
+			"root_workflow_id": map[string]any{"type": "string", "description": "Top-level root Temporal Workflow ID"},
+		},
+		"required": []string{"workflow_id", "root_workflow_id"},
+	}, false, &base, 0)
 	flattenSchema("input", d.InputSchema, false, &base, 0)
 	var result []VariableHint
 	found := false

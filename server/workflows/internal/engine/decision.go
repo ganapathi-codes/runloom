@@ -121,7 +121,7 @@ func (r *interpreter) executeDecision(ctx workflow.Context, step model.Step, val
 			for key, v := range values.Steps {
 				localSteps[key] = v
 			}
-			local := definition.Context{Failure: values.Failure, Env: values.Env, Input: values.Input, Signal: values.Signal, Steps: localSteps, Loop: values.Loop, Decision: map[string]any{"round": round, "reason": choice.Reason, "previous": rounds[:len(rounds)-1]}}
+			local := definition.Context{Failure: values.Failure, Env: values.Env, Run: values.Run, Input: values.Input, Signal: values.Signal, Steps: localSteps, Loop: values.Loop, Decision: map[string]any{"round": round, "reason": choice.Reason, "previous": rounds[:len(rounds)-1]}}
 			actionRunner := *r
 			actionRunner.handlerRoot = false
 			base := step.ID

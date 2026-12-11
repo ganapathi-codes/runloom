@@ -9,7 +9,7 @@
   },
   "docs/json-contract.md": {
     "destination": "content/imported/json-contract.md",
-    "sha256": "a593705f84096d51a64adf089567de93be74a1afff1532840f1e26e357eb6950"
+    "sha256": "fa52eaf6889ee4f809083c64fb14a61f3153d8f5b48b7791e19685027169199a"
   },
   "docs/versioning.md": {
     "destination": "content/imported/versioning.md",
@@ -153,7 +153,7 @@
   },
   "server/assistant/internal/chat/guardrails.txt": {
     "destination": "content/sources/server/assistant/internal/chat/guardrails.txt",
-    "sha256": "8b524349981d784d54e7f9207b87bd507b5ae7353e1f464111f43cc991a793a9"
+    "sha256": "e55ab47cd1a4af835e9081db641b42519a4db4d96c331849c60351d1f9428b16"
   },
   "server/assistant/api/openapi.yaml": {
     "destination": "content/sources/server/assistant/api/openapi.yaml",

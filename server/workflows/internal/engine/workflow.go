@@ -27,6 +27,7 @@ type interpreter struct {
 	handlerProc    *signalHandlers
 	scope          string
 	budgetPauses   map[string]model.PauseGate
+	run            map[string]any
 	ended          bool
 	endOutput      any
 	input          model.RunInput
@@ -44,6 +45,8 @@ type branchOutcome struct {
 	Err   error
 }
 
+var workflowInfo = workflow.GetInfo
+
 func RunloomWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunResult, runErr error) {
 	// Trust Temporal's parent identity, not caller-controlled source/parent fields.
 	// Legacy inputs without kind keep their original command sequence on replay.
@@ -60,7 +63,7 @@ func RunloomChildTestWorkflow(ctx workflow.Context, input model.RunInput) (model
 		return model.RunResult{}, temporal.NewNonRetryableApplicationError("tests require a published child workflow", "InvalidChildTest", nil)
 	}
 	input.IsTest, input.Source = true, "child_test"
-	input.ParentWorkflowID, input.ScheduleID = "", ""
+	input.ParentWorkflowID, input.RootWorkflowID, input.ScheduleID = "", "", ""
 	return runWorkflow(ctx, input)
 }
 
@@ -71,8 +74,35 @@ func RunloomDraftTestWorkflow(ctx workflow.Context, input model.RunInput) (model
 		return model.RunResult{}, temporal.NewNonRetryableApplicationError("tests require a draft workflow snapshot", "InvalidDraftTest", nil)
 	}
 	input.IsTest, input.Source = true, "draft_test"
-	input.ParentWorkflowID, input.ScheduleID = "", ""
+	input.ParentWorkflowID, input.RootWorkflowID, input.ScheduleID = "", "", ""
 	return runWorkflow(ctx, input)
+}
+
+func resolvedRootWorkflowID(ctx workflow.Context, input model.RunInput) string {
+	info := workflowInfo(ctx)
+	rootID := info.WorkflowExecution.ID
+	if info.RootWorkflowExecution != nil && info.RootWorkflowExecution.ID != "" {
+		return info.RootWorkflowExecution.ID
+	}
+	if info.ParentWorkflowExecution != nil {
+		switch {
+		case input.RootWorkflowID != "":
+			return input.RootWorkflowID
+		case input.Metadata != nil && input.Metadata.RootExecutionID != "":
+			return input.Metadata.RootExecutionID
+		case info.ParentWorkflowExecution.ID != "":
+			return info.ParentWorkflowExecution.ID
+		}
+	}
+	return rootID
+}
+
+func runReference(ctx workflow.Context, input model.RunInput) map[string]any {
+	info := workflowInfo(ctx)
+	return map[string]any{
+		"workflow_id":      info.WorkflowExecution.ID,
+		"root_workflow_id": resolvedRootWorkflowID(ctx, input),
+	}
 }
 
 func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunResult, runErr error) {
@@ -189,6 +219,10 @@ func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunRe
 		}
 		input.ScheduledEnvironment = nil
 	}
+	var runRef map[string]any
+	if workflow.GetVersion(ctx, "run-context-expressions", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		runRef = runReference(ctx, input)
+	}
 	runner := &interpreter{
 		reviewDrafts:   map[string]model.ReviewDraft{},
 		reviewFiles:    map[string]claimedFile{},
@@ -197,6 +231,7 @@ func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunRe
 		reviewSequence: new(uint64),
 		trace:          trace,
 		budgetPauses:   budgetPauses,
+		run:            runRef,
 		input:          input,
 		state:          state,
 		approvals:      map[string]model.ApprovalDecision{},
@@ -288,7 +323,7 @@ func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunRe
 			return result, err
 		}
 	}
-	context := definition.Context{Env: input.Env, Input: input.Input, Steps: map[string]any{}}
+	context := definition.Context{Env: input.Env, Run: runner.run, Input: input.Input, Steps: map[string]any{}}
 	if runner.handlerProc != nil {
 		if err := workflow.Await(ctx, func() bool { return runner.handlerProc.ready }); err != nil {
 			return result, err
@@ -615,15 +650,23 @@ func (r *interpreter) executeStep(ctx workflow.Context, step model.Step, values 
 			return nil, fmt.Errorf("subworkflow input must be an object")
 		}
 		r.recordInput(ctx, payload)
-		info := workflow.GetInfo(ctx)
+		info := workflowInfo(ctx)
 		childID := fmt.Sprintf("%s-child-%s-%s", r.input.TeamID, info.WorkflowExecution.RunID, step.ID)
+		rootWorkflowID, _ := r.run["root_workflow_id"].(string)
+		if rootWorkflowID == "" {
+			rootWorkflowID = resolvedRootWorkflowID(ctx, r.input)
+		}
 		var childMetadata *model.ExecutionMetadata
 		if r.input.Metadata != nil {
 			m, ok := r.input.ChildMetadata[definition.DefinitionKey(step.DefinitionID, step.Version)]
 			if !ok {
 				return nil, fmt.Errorf("missing child execution metadata")
 			}
-			m.RootExecutionID, m.Source, m.IsTest = r.input.Metadata.RootExecutionID, "child", r.input.IsTest
+			rootExecID := r.input.Metadata.RootExecutionID
+			if rootExecID == "" {
+				rootExecID = rootWorkflowID
+			}
+			m.RootExecutionID, m.Source, m.IsTest = rootExecID, "child", r.input.IsTest
 			childMetadata = &m
 		}
 		r.state.ChildWorkflows[step.ID] = childID
@@ -639,6 +682,9 @@ func (r *interpreter) executeStep(ctx workflow.Context, step model.Step, values 
 			IsTest:     r.input.IsTest,
 			Definition: child, Definitions: r.input.Definitions, Env: r.input.Env, Input: payload,
 			TeamID: r.input.TeamID, Source: "child", Actor: r.input.Actor, ParentWorkflowID: info.WorkflowExecution.ID,
+		}
+		if r.run != nil {
+			childInput.RootWorkflowID = rootWorkflowID
 		}
 		err = workflow.ExecuteChildWorkflow(childCtx, model.WorkflowType("RunloomWorkflow", childInput), childInput).Get(childCtx, &result)
 		if err != nil {
@@ -1034,7 +1080,7 @@ func (r *interpreter) executeParallel(ctx workflow.Context, step model.Step, val
 			for key, value := range values.Steps {
 				localSteps[key] = value
 			}
-			local := definition.Context{Failure: values.Failure, Env: values.Env, Input: values.Input, Signal: values.Signal, Steps: localSteps, Decision: values.Decision, Loop: values.Loop}
+			local := definition.Context{Failure: values.Failure, Env: values.Env, Run: values.Run, Input: values.Input, Signal: values.Signal, Steps: localSteps, Decision: values.Decision, Loop: values.Loop}
 			branchRunner := *r
 			branchRunner.handlerRoot = false
 			err := branchRunner.executeSteps(branchCtx, branch.Steps, &local, false)

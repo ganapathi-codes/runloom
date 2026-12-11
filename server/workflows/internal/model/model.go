@@ -179,6 +179,7 @@ type RunInput struct {
 	Source                string                       `json:"source,omitempty"`
 	Actor                 string                       `json:"actor,omitempty"`
 	ParentWorkflowID      string                       `json:"parent_workflow_id,omitempty"`
+	RootWorkflowID        string                       `json:"root_workflow_id,omitempty"`
 	ScheduleID            string                       `json:"schedule_id,omitempty"`
 	Definition            Definition                   `json:"definition"`
 	Input                 map[string]any               `json:"input"`

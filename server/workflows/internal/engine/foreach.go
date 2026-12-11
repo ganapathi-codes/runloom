@@ -54,7 +54,7 @@ func (r *interpreter) executeForEach(ctx workflow.Context, step model.Step, valu
 				for k, v := range values.Steps {
 					localSteps[k] = v
 				}
-				local := definition.Context{Failure: values.Failure, Env: values.Env, Input: values.Input, Signal: values.Signal, Steps: localSteps, Decision: values.Decision, Loop: map[string]any{"item": items[index], "index": index}}
+				local := definition.Context{Failure: values.Failure, Env: values.Env, Run: values.Run, Input: values.Input, Signal: values.Signal, Steps: localSteps, Decision: values.Decision, Loop: map[string]any{"item": items[index], "index": index}}
 				runner := *r
 				runner.handlerRoot = false
 				base := step.ID
