@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/itsneel/runloom/workflows/internal/model"
 )
@@ -37,6 +38,127 @@ func isCredentialHeaderName(name string, responseHeader bool) bool {
 		}
 	}
 	return (lower != "idempotency-key" && strings.Contains(lower, "key")) || strings.Contains(lower, "token") || strings.Contains(lower, "secret")
+}
+
+func IsHeuristicRedactedKey(key string) bool {
+	lower := strings.ToLower(key)
+	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key")
+}
+
+func splitKeySegments(key string) []string {
+	var segs []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			segs = append(segs, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	runes := []rune(key)
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return segs
+}
+
+var allowedTokenPrefixes = map[string]bool{
+	"page": true, "pagination": true, "next": true, "prev": true, "previous": true,
+	"continuation": true, "cursor": true, "sync": true,
+	"delta": true, "skip": true, "change": true, "start": true,
+	"sort": true, "bookmark": true, "offset": true, "batch": true, "chunk": true, "scroll": true,
+	"idempotency": true, "correlation": true, "count": true, "total": true,
+	"prompt": true, "input": true, "output": true, "completion": true,
+	"cached": true, "reasoning": true, "usage": true,
+	"max": true, "min": true, "limit": true,
+}
+
+var allowedTokenSuffixes = map[string]bool{
+	"count": true, "usage": true, "used": true, "limit": true,
+	"total": true, "budget": true, "remaining": true, "details": true,
+}
+
+func isVersionSegment(seg string) bool {
+	if len(seg) < 2 || seg[0] != 'v' {
+		return false
+	}
+	for i := 1; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isBlockedUnredactedKey(key string) bool {
+	segs := splitKeySegments(key)
+	joined := strings.Join(segs, "")
+	for _, blocked := range []string{
+		"password", "passwd", "cookie", "authorization", "apikey", "privatekey",
+		"secret", "credential", "session", "bearer", "jwt", "csrf", "xsrf",
+		"oauth", "signature", "signing", "auth",
+	} {
+		if strings.Contains(joined, blocked) {
+			return true
+		}
+	}
+	if strings.Contains(joined, "token") {
+		if len(segs) == 1 && (segs[0] == "tokenized" || segs[0] == "tokenizer") {
+			return false
+		}
+		tokenIdx := -1
+		for i, seg := range segs {
+			if !strings.Contains(seg, "token") {
+				continue
+			}
+			if seg == "token" || seg == "tokens" {
+				if tokenIdx >= 0 {
+					return true
+				}
+				tokenIdx = i
+			} else {
+				return true
+			}
+		}
+		if tokenIdx < 0 || len(segs) < 2 {
+			return true
+		}
+		for _, prefix := range segs[:tokenIdx] {
+			if !allowedTokenPrefixes[prefix] {
+				return true
+			}
+		}
+		suffixes := segs[tokenIdx+1:]
+		if tokenIdx == 0 {
+			if len(suffixes) == 0 {
+				return true
+			}
+			for _, suffix := range suffixes {
+				if !allowedTokenSuffixes[suffix] {
+					return true
+				}
+			}
+			return false
+		}
+		for _, suffix := range suffixes {
+			if !allowedTokenSuffixes[suffix] && !isVersionSegment(suffix) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // Origin deliberately excludes credentials, fragments and non-default ports.
@@ -176,6 +298,23 @@ func ValidateHTTP(h *model.HTTPRequest) error {
 			return fmt.Errorf("response_headers cannot include credential or authentication headers")
 		}
 		seenResp[lower] = true
+	}
+	if len(h.UnredactedKeys) > 16 {
+		return fmt.Errorf("at most 16 unredacted_keys are allowed")
+	}
+	seenKeys := map[string]bool{}
+	for _, key := range h.UnredactedKeys {
+		lower := strings.ToLower(key)
+		if key == "" || len(key) > 100 || strings.TrimSpace(key) != key || seenKeys[lower] {
+			return fmt.Errorf("unredacted_keys must contain unique nonempty key names up to 100 characters")
+		}
+		if !IsHeuristicRedactedKey(key) {
+			return fmt.Errorf("unredacted_keys entry %q does not match automatic key-name redaction", key)
+		}
+		if isBlockedUnredactedKey(key) {
+			return fmt.Errorf("unredacted_keys cannot allow credential key %q", key)
+		}
+		seenKeys[lower] = true
 	}
 	return nil
 }

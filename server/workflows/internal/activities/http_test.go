@@ -263,7 +263,7 @@ func TestHTTPResponseHeadersAllowlistAndEncodedSecretScrubbing(t *testing.T) {
 	for k, v := range body2 {
 		require.Equal(t, "[REDACTED]", v, "variant %s leaked: %v", k, v)
 	}
-	require.Equal(t, "[REDACTED]", redactHTTP("REDACT", []string{"REDACT", "ACT"}))
+	require.Equal(t, "[REDACTED]", redactHTTP("REDACT", []string{"REDACT", "ACT"}, nil))
 	shortVars := secretRedactionVariants("ab")
 	require.Contains(t, shortVars, "ab")
 	require.Contains(t, shortVars, base64.StdEncoding.EncodeToString([]byte("ab")))
@@ -277,4 +277,31 @@ type funcSecretResolver func(string, string) (string, error)
 
 func (f funcSecretResolver) Resolve(_ context.Context, team, name string) (string, error) {
 	return f(team, name)
+}
+
+func TestHTTPUnredactedKeysStillScrubsSecretValues(t *testing.T) {
+	a := &HTTP{Secrets: testSecretResolver{}}
+	input := model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:            "https://api.example.com/list",
+			Method:         "GET",
+			SecretHeaders:  map[string]model.SecretHeader{"Authorization": {Secret: "api-key", Prefix: "Bearer "}},
+			UnredactedKeys: []string{"page_tokens", "cursor_token"},
+		},
+	}
+	client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"page_tokens":["p1","synthetic-test-value"],"cursor_token":"cur-42","access_token":"must-redact","token":"must-redact-2"}`)),
+		}, nil
+	})}
+	out, err := a.call(context.Background(), input, client)
+	require.NoError(t, err)
+	body := out["body"].(map[string]any)
+	require.Equal(t, []any{"p1", "[REDACTED]"}, body["page_tokens"])
+	require.Equal(t, "cur-42", body["cursor_token"])
+	require.Equal(t, "[REDACTED]", body["access_token"])
+	require.Equal(t, "[REDACTED]", body["token"])
 }

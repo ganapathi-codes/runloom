@@ -178,7 +178,14 @@ func (a *HTTP) call(ctx context.Context, input model.HTTPActivityInput, client *
 			return fail("API response must be JSON")
 		}
 	}
-	out := map[string]any{"status_code": response.StatusCode, "body": redactWithReplacer(data, replacer)}
+	var keep map[string]bool
+	if len(h.UnredactedKeys) > 0 {
+		keep = make(map[string]bool, len(h.UnredactedKeys))
+		for _, key := range h.UnredactedKeys {
+			keep[strings.ToLower(key)] = true
+		}
+	}
+	out := map[string]any{"status_code": response.StatusCode, "body": redactWithReplacer(data, replacer, keep)}
 	if len(h.ResponseHeaders) > 0 {
 		headers := map[string]any{}
 		for _, name := range h.ResponseHeaders {
@@ -194,7 +201,7 @@ func (a *HTTP) call(ctx context.Context, input model.HTTPActivityInput, client *
 			if lowerName == "link" {
 				joined = sanitizeLinkHeader(joined)
 			}
-			headers[lowerName] = redactWithReplacer(joined, replacer)
+			headers[lowerName] = redactWithReplacer(joined, replacer, nil)
 		}
 		out["headers"] = headers
 	}
@@ -311,11 +318,11 @@ func newSecretReplacer(secrets []string) *strings.Replacer {
 	return strings.NewReplacer(pairs...)
 }
 
-func redactHTTP(value any, secrets []string) any {
-	return redactWithReplacer(value, newSecretReplacer(secrets))
+func redactHTTP(value any, secrets []string, keep map[string]bool) any {
+	return redactWithReplacer(value, newSecretReplacer(secrets), keep)
 }
 
-func redactWithReplacer(value any, replacer *strings.Replacer) any {
+func redactWithReplacer(value any, replacer *strings.Replacer, keep map[string]bool) any {
 	switch v := value.(type) {
 	case string:
 		if replacer != nil {
@@ -324,18 +331,17 @@ func redactWithReplacer(value any, replacer *strings.Replacer) any {
 		return v
 	case []any:
 		for i := range v {
-			v[i] = redactWithReplacer(v[i], replacer)
+			v[i] = redactWithReplacer(v[i], replacer, keep)
 		}
 		return v
 	case map[string]any:
 		clean := map[string]any{}
 		for key, item := range v {
-			name := redactWithReplacer(key, replacer).(string)
-			lower := strings.ToLower(key)
-			if strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key") {
+			name := redactWithReplacer(key, replacer, nil).(string)
+			if definition.IsHeuristicRedactedKey(key) && !keep[strings.ToLower(key)] {
 				clean[name] = "[REDACTED]"
 			} else {
-				clean[name] = redactWithReplacer(item, replacer)
+				clean[name] = redactWithReplacer(item, replacer, keep)
 			}
 		}
 		return clean

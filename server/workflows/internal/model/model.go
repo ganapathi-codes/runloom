@@ -135,6 +135,7 @@ type HTTPRequest struct {
 	Headers         map[string]string       `json:"headers,omitempty"`
 	SecretHeaders   map[string]SecretHeader `json:"secret_headers,omitempty"`
 	ResponseHeaders []string                `json:"response_headers,omitempty"`
+	UnredactedKeys  []string                `json:"unredacted_keys,omitempty"`
 	Body            any                     `json:"body,omitempty"`
 }
 type HTTPActivityInput struct {

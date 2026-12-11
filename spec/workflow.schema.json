@@ -1963,6 +1963,17 @@
               "uniqueItems": true,
               "maxItems": 16,
               "description": "Allowlisted non-sensitive response headers returned under output.headers with lowercase keys."
+            },
+            "unredacted_keys": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "uniqueItems": true,
+              "maxItems": 16,
+              "description": "Allowlisted non-credential JSON key names exempted from heuristic key-name redaction; secret values are still scrubbed."
             }
           }
         },
