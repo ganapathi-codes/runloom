@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/itsneel/runloom/workflows/internal/authoring"
 	"github.com/itsneel/runloom/workflows/internal/definition"
 	"github.com/itsneel/runloom/workflows/internal/engine"
 	"github.com/itsneel/runloom/workflows/internal/model"
-	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -150,4 +150,60 @@ func TestBuildingLiveReplayRecovery(t *testing.T) {
 			replayHistory(t, ctx, c, run)
 		})
 	}
+}
+
+func TestBuildingLiveReplayContinueOnError(t *testing.T) {
+	address := os.Getenv("RUNLOOM_TEST_TEMPORAL_ADDRESS")
+	if address == "" {
+		t.Skip("requires a disposable Temporal server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c, err := client.Dial(client.Options{HostPort: address})
+	require.NoError(t, err)
+	defer c.Close()
+	queue := "coe-test-" + uuid.NewString()
+	w := worker.New(c, queue, worker.Options{})
+	w.RegisterWorkflow(engine.RunloomWorkflow)
+	w.RegisterActivityWithOptions(func(_ context.Context, in model.HTTPActivityInput) (map[string]any, error) {
+		if in.Request.URL == "https://example.com/item/bad" {
+			return nil, fmt.Errorf("upstream failed")
+		}
+		return map[string]any{"status_code": 200, "body": map[string]any{"url": in.Request.URL}}, nil
+	}, activity.RegisterOptions{Name: "runloom.internal.http"})
+	require.NoError(t, w.Start())
+	defer w.Stop()
+
+	d, err := definition.Normalize(model.Definition{
+		SchemaVersion: "1.0", ID: "coe-live", Name: "ContinueOnError",
+		Steps: []model.Step{
+			{
+				ID: "fe", Type: "foreach", ContinueOnError: true,
+				ForEach:  &model.ForEach{Items: []any{"ok", "bad"}, Concurrency: 2, Output: "${steps.call.output.body.url}"},
+				Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "call", Type: "http", HTTP: &model.HTTPRequest{Method: "GET", URL: "https://example.com/item/${loop.item}"}}}}},
+			},
+			{
+				ID: "par", Type: "parallel", ContinueOnError: true,
+				Branches: []model.Branch{
+					{ID: "good", Steps: []model.Step{{ID: "p-ok", Type: "wait", Seconds: 1}}},
+					{ID: "bad", Steps: []model.Step{{ID: "p-bad", Type: "fail", Message: "branch failed"}}},
+				},
+			},
+		},
+		Output: map[string]any{"fe": "${steps.fe.output}", "par": "${steps.par.output}"},
+	})
+	require.NoError(t, err)
+	run, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: queue, TaskQueue: queue}, engine.RunloomWorkflow, model.RunInput{Definition: d})
+	require.NoError(t, err)
+	var result model.RunResult
+	require.NoError(t, run.Get(ctx, &result))
+	out := result.Output.(map[string]any)
+	feOut := out["fe"].([]any)
+	require.Len(t, feOut, 2)
+	require.Equal(t, "completed", feOut[0].(map[string]any)["status"])
+	require.Equal(t, "failed", feOut[1].(map[string]any)["status"])
+	parOut := out["par"].(map[string]any)
+	require.Equal(t, "completed", parOut["good"].(map[string]any)["status"])
+	require.Equal(t, "failed", parOut["bad"].(map[string]any)["status"])
+	replayHistory(t, ctx, c, run)
 }

@@ -42,6 +42,12 @@ export class DataEditor {
     if (!this.editable) return;
     this.data.fields?.splice(index, 1); this.changed.emit();
   }
+  setContinueOnError(enabled: boolean): void {
+    if (!this.editable) return;
+    if (enabled) this.step.continue_on_error = true;
+    else delete this.step.continue_on_error;
+    this.changed.emit();
+  }
   display(value: unknown): string {
     return typeof value === 'string' ? value : JSON.stringify(value) ?? '';
   }

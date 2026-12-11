@@ -36,7 +36,7 @@ func validateBuildingNode(step model.Step) error {
 			return fmt.Errorf("Repeat until requires one nonempty body branch")
 		}
 	case "foreach":
-		allowed["foreach"], allowed["branches"] = true, true
+		allowed["foreach"], allowed["branches"], allowed["continue_on_error"] = true, true, true
 		if step.ForEach == nil || step.ForEach.Items == nil {
 			return fmt.Errorf("For Each requires items")
 		}
