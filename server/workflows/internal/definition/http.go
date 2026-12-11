@@ -3,12 +3,12 @@ package definition
 import (
 	"errors"
 	"fmt"
-
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/itsneel/runloom/workflows/internal/model"
 )
@@ -16,7 +16,59 @@ import (
 var (
 	ErrSecretNotAllowed = errors.New("resolved secret is not in allowed_secrets")
 	headerName          = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+	responseHeaderName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
 )
+
+func isCredentialHeaderName(name string, responseHeader bool) bool {
+	lower := strings.ToLower(name)
+	if lower == "authorization" || lower == "cookie" {
+		return true
+	}
+	if responseHeader {
+		if lower == "location" || lower == "content-location" || lower == "refresh" {
+			return true
+		}
+		for _, blocked := range []string{
+			"cookie", "auth", "session", "password", "passwd", "credential",
+			"signature", "signing", "jwt", "csrf", "xsrf", "bearer", "phpsessid",
+		} {
+			if strings.Contains(lower, blocked) {
+				return true
+			}
+		}
+	}
+	return (lower != "idempotency-key" && strings.Contains(lower, "key")) || strings.Contains(lower, "token") || strings.Contains(lower, "secret")
+}
+
+// SplitKeySegments splits an identifier or query parameter name into lowercase
+// alphanumeric word segments on punctuation and camelCase boundaries.
+func SplitKeySegments(key string) []string {
+	var segs []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			segs = append(segs, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	runes := []rune(key)
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return segs
+}
 
 // Origin deliberately excludes credentials, fragments and non-default ports.
 func HTTPOrigin(raw string) (string, error) {
@@ -122,8 +174,7 @@ func ValidateHTTP(h *model.HTTPRequest) error {
 		if err := check(name, value); err != nil {
 			return err
 		}
-		lower := strings.ToLower(name)
-		if lower == "authorization" || lower == "cookie" || (lower != "idempotency-key" && strings.Contains(lower, "key")) || strings.Contains(lower, "token") || strings.Contains(lower, "secret") {
+		if isCredentialHeaderName(name, false) {
 			return fmt.Errorf("credential headers must use secret_headers")
 		}
 	}
@@ -142,6 +193,20 @@ func ValidateHTTP(h *model.HTTPRequest) error {
 				return fmt.Errorf("secret %q is not in allowed_secrets", value.Secret)
 			}
 		}
+	}
+	if len(h.ResponseHeaders) > 16 {
+		return fmt.Errorf("at most 16 response_headers are allowed")
+	}
+	seenResp := map[string]bool{}
+	for _, name := range h.ResponseHeaders {
+		lower := strings.ToLower(name)
+		if !responseHeaderName.MatchString(name) || seenResp[lower] {
+			return fmt.Errorf("response_headers must contain unique expression-safe header names")
+		}
+		if isCredentialHeaderName(name, true) {
+			return fmt.Errorf("response_headers cannot include credential or authentication headers")
+		}
+		seenResp[lower] = true
 	}
 	return nil
 }

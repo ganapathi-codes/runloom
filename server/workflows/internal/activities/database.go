@@ -2,7 +2,6 @@ package activities
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"github.com/itsneel/runloom/workflows/internal/access"
 	"github.com/itsneel/runloom/workflows/internal/dbnode"
@@ -33,5 +32,5 @@ func (a *Database) Execute(ctx context.Context, in dbnode.Input) (any, error) {
 	if err = json.Unmarshal(raw, &rows); err != nil {
 		return nil, temporal.NewNonRetryableApplicationError("database output cannot be encoded", "DatabaseError", nil)
 	}
-	return redactHTTP(map[string]any{"rows": rows, "affected": result.Affected, "truncated": result.Truncated}, []string{c.Password, base64.StdEncoding.EncodeToString([]byte(c.Password))}), nil
+	return redactHTTP(map[string]any{"rows": rows, "affected": result.Affected, "truncated": result.Truncated}, secretRedactionVariants(c.Password)), nil
 }
