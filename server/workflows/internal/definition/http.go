@@ -40,6 +40,11 @@ func isCredentialHeaderName(name string, responseHeader bool) bool {
 	return (lower != "idempotency-key" && strings.Contains(lower, "key")) || strings.Contains(lower, "token") || strings.Contains(lower, "secret")
 }
 
+func IsHeuristicRedactedKey(key string) bool {
+	lower := strings.ToLower(key)
+	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key")
+}
+
 // SplitKeySegments splits an identifier or query parameter name into lowercase
 // alphanumeric word segments on punctuation and camelCase boundaries.
 func SplitKeySegments(key string) []string {
@@ -68,6 +73,175 @@ func SplitKeySegments(key string) []string {
 	}
 	flush()
 	return segs
+}
+
+var allowedTokenPrefixes = map[string]bool{
+	"page": true, "pagination": true, "next": true, "prev": true, "previous": true,
+	"continuation": true, "cursor": true, "sync": true,
+	"delta": true, "skip": true, "change": true, "start": true,
+	"sort": true, "bookmark": true, "offset": true, "batch": true, "chunk": true, "scroll": true,
+	"idempotency": true, "correlation": true, "count": true, "total": true,
+	"prompt": true, "input": true, "output": true, "completion": true,
+	"cached": true, "reasoning": true, "usage": true,
+	"max": true, "min": true, "limit": true,
+}
+
+var allowedTokenSuffixes = map[string]bool{
+	"count": true, "usage": true, "used": true, "limit": true,
+	"total": true, "budget": true, "remaining": true, "details": true,
+}
+
+func isVersionSegment(seg string) bool {
+	if len(seg) < 2 || seg[0] != 'v' {
+		return false
+	}
+	for i := 1; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+var blockedCredentialSegments = map[string]bool{
+	"password": true, "passwords": true, "passwd": true, "pwd": true,
+	"passphrase": true, "passphrases": true, "passcode": true, "passcodes": true,
+	"cookie": true, "cookies": true, "authorization": true,
+	"secret": true, "secrets": true, "credential": true, "credentials": true,
+	"session": true, "sessions": true, "sessionid": true,
+	"bearer": true, "jwt": true, "jwts": true, "csrf": true, "xsrf": true,
+	"oauth": true, "oauth2": true, "signature": true, "signatures": true, "signing": true,
+	"auth": true, "authn": true, "authz": true, "authcode": true, "authkey": true,
+	"otp": true, "hmac": true,
+	"apikey": true, "apikeys": true, "privatekey": true, "privatekeys": true,
+	"accesskey": true, "accesskeys": true, "secretkey": true, "signingkey": true,
+}
+
+var blockedCredentialPairs = map[string]bool{
+	"api_key": true, "api_keys": true,
+	"private_key": true, "private_keys": true,
+	"access_key": true, "access_keys": true,
+	"secret_key": true, "signing_key": true, "session_key": true,
+	"auth_key": true, "auth_code": true,
+	"client_secret": true, "signing_secret": true, "webhook_secret": true,
+	"encryption_key": true, "master_key": true,
+}
+
+var blockedCredentialCompounds = func() map[string]bool {
+	out := make(map[string]bool, len(blockedCredentialSegments)+len(blockedCredentialPairs))
+	for word := range blockedCredentialSegments {
+		out[word] = true
+	}
+	for pair := range blockedCredentialPairs {
+		out[strings.ReplaceAll(pair, "_", "")] = true
+	}
+	return out
+}()
+
+// IsBlockedUnredactedKey reports whether a response object key name matches a
+// mandatory credential pattern that must always be redacted and cannot be exempted
+// through unredacted_keys.
+func IsBlockedUnredactedKey(key string) bool {
+	_, blocked := UnredactedKeyRisk(key)
+	return blocked
+}
+
+// UnredactedKeyRisk splits key once. credential reports a credential word, pair or
+// compound (such as "clientsecret") that no unredacted_keys entry can exempt in
+// any letter case. blocked also covers token names that are ambiguous on their
+// own segmentation, such as "pagetoken", and is the rule for unredacted_keys entries.
+func UnredactedKeyRisk(key string) (credential, blocked bool) {
+	segs := SplitKeySegments(key)
+	for i, seg := range segs {
+		if blockedCredentialSegments[seg] {
+			return true, true
+		}
+		if i+1 < len(segs) && blockedCredentialPairs[seg+"_"+segs[i+1]] {
+			return true, true
+		}
+	}
+	joined := strings.Join(segs, "")
+	if blockedCredentialCompounds[joined] {
+		return true, true
+	}
+	// A key without word breaks (DATABASEPASSWORD, AWSSECRETKEY, MYAPI_KEY, PASSWORD1)
+	// still holds a credential word, so the joined key is checked for one anywhere, the
+	// same as its spelling with word breaks. Ordinary words that contain one (secretary,
+	// credentialing) are taken out first. Short words such as "session" or "auth" are not
+	// checked, so possession and author are not affected.
+	if containsCredentialWord(joined) {
+		return true, true
+	}
+	return false, isAmbiguousTokenKey(segs, joined)
+}
+
+var credentialWordsInKey = []string{
+	"password", "passwd", "passphrase", "passcode", "secret", "credential",
+	"apikey", "privatekey", "accesskey", "signingkey", "authorization", "bearer", "cookie",
+}
+
+var ordinaryWordsInKey = strings.NewReplacer(
+	"secretary", "", "secretaries", "", "secretariat", "", "secretion", "",
+	"credentialing", "", "credentialed", "",
+)
+
+func containsCredentialWord(joined string) bool {
+	rest := ordinaryWordsInKey.Replace(joined)
+	for _, word := range credentialWordsInKey {
+		if strings.Contains(rest, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAmbiguousTokenKey(segs []string, joined string) bool {
+	if strings.Contains(joined, "token") {
+		if len(segs) == 1 && (segs[0] == "tokenized" || segs[0] == "tokenizer") {
+			return false
+		}
+		tokenIdx := -1
+		for i, seg := range segs {
+			if !strings.Contains(seg, "token") {
+				continue
+			}
+			if seg == "token" || seg == "tokens" {
+				if tokenIdx >= 0 {
+					return true
+				}
+				tokenIdx = i
+			} else {
+				return true
+			}
+		}
+		if tokenIdx < 0 || len(segs) < 2 {
+			return true
+		}
+		for _, prefix := range segs[:tokenIdx] {
+			if !allowedTokenPrefixes[prefix] {
+				return true
+			}
+		}
+		suffixes := segs[tokenIdx+1:]
+		if tokenIdx == 0 {
+			if len(suffixes) == 0 {
+				return true
+			}
+			for _, suffix := range suffixes {
+				if !allowedTokenSuffixes[suffix] {
+					return true
+				}
+			}
+			return false
+		}
+		for _, suffix := range suffixes {
+			if !allowedTokenSuffixes[suffix] && !isVersionSegment(suffix) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // Origin deliberately excludes credentials, fragments and non-default ports.
@@ -207,6 +381,23 @@ func ValidateHTTP(h *model.HTTPRequest) error {
 			return fmt.Errorf("response_headers cannot include credential or authentication headers")
 		}
 		seenResp[lower] = true
+	}
+	if len(h.UnredactedKeys) > 16 {
+		return fmt.Errorf("at most 16 unredacted_keys are allowed")
+	}
+	seenKeys := map[string]bool{}
+	for _, key := range h.UnredactedKeys {
+		lower := strings.ToLower(key)
+		if key == "" || len(key) > 100 || strings.TrimSpace(key) != key || seenKeys[lower] {
+			return fmt.Errorf("unredacted_keys must contain unique nonempty key names up to 100 characters")
+		}
+		if !IsHeuristicRedactedKey(key) {
+			return fmt.Errorf("unredacted_keys entry %q does not match automatic key-name redaction", key)
+		}
+		if IsBlockedUnredactedKey(key) {
+			return fmt.Errorf("unredacted_keys cannot allow credential key %q", key)
+		}
+		seenKeys[lower] = true
 	}
 	return nil
 }
