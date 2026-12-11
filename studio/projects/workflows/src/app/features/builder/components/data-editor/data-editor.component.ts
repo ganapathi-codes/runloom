@@ -54,6 +54,11 @@ export class DataEditor {
   value(text: string): unknown {
     try { return JSON.parse(text); } catch { return text; }
   }
+  repeatBound(text: string): number | string {
+    const trimmed = text.trim();
+    if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
+    return text;
+  }
   get json(): string {
     return this.draft ?? JSON.stringify(this.step.repeat ?? this.step.foreach ?? this.step.data, null, 2);
   }
