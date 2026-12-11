@@ -13,7 +13,7 @@ import (
 
 var ErrMissingEnvironment = errors.New("missing team workflow variable")
 
-// EnvironmentRequest examines executable fields only. Code, SQL, names, schemas and secret references are literal.
+// EnvironmentRequest examines executable fields only. Code, SQL, names and schemas are literal; secret header selectors may reference env variables.
 func EnvironmentRequest(root model.Definition, children map[string]model.Definition) *model.EnvironmentRequest {
 	paths, optionalPaths, bases := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	scan := func(value any, optional bool) {
@@ -55,6 +55,9 @@ func EnvironmentRequest(root model.Definition, children map[string]model.Definit
 				scan(h.Body, false)
 				for _, header := range h.Headers {
 					scan(header, false)
+				}
+				for _, header := range h.SecretHeaders {
+					scan(header.Secret, false)
 				}
 				if m := environmentBase.FindStringSubmatch(h.URL); m != nil {
 					bases[m[1]] = true

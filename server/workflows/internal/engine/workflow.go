@@ -608,6 +608,16 @@ func (r *interpreter) executeStep(ctx workflow.Context, step model.Step, values 
 				return nil, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidDefinition", nil)
 			}
 		}
+		if definition.HasSecretHeaderExpressions(request.SecretHeaders) {
+			request.SecretHeaders, err = definition.ResolveSecretHeaders(request.SecretHeaders, values.Value())
+			if err != nil {
+				errType := "InvalidDefinition"
+				if errors.Is(err, definition.ErrSecretNotAllowed) {
+					errType = "SecretNotAllowed"
+				}
+				return nil, temporal.NewNonRetryableApplicationError(err.Error(), errType, nil)
+			}
+		}
 		request.Body, err = definition.Resolve(request.Body, values.Value())
 		if err != nil {
 			return nil, err

@@ -20181,7 +20181,15 @@
                       ],
                       "properties": {
                         "secret": {
-                          "$ref": "#/components/schemas/WorkflowDefinition/$defs/identifier"
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/WorkflowDefinition/$defs/identifier"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                            }
+                          ]
                         },
                         "prefix": {
                           "enum": [
@@ -20189,6 +20197,16 @@
                             "Bearer ",
                             "Basic "
                           ]
+                        },
+                        "allowed_secrets": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 16,
+                          "uniqueItems": true,
+                          "items": {
+                            "$ref": "#/components/schemas/WorkflowDefinition/$defs/identifier"
+                          },
+                          "description": "Closed allowlist of team secret names required when secret uses a workflow expression."
                         }
                       }
                     }

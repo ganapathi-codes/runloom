@@ -1,6 +1,7 @@
 package definition
 
 import (
+	"errors"
 	"fmt"
 
 	"net/http"
@@ -12,7 +13,10 @@ import (
 	"github.com/itsneel/runloom/workflows/internal/model"
 )
 
-var headerName = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+var (
+	ErrSecretNotAllowed = errors.New("resolved secret is not in allowed_secrets")
+	headerName          = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+)
 
 // Origin deliberately excludes credentials, fragments and non-default ports.
 func HTTPOrigin(raw string) (string, error) {
@@ -41,7 +45,39 @@ func ValidateHTTPTemplate(h *model.HTTPRequest) error {
 	if m := environmentBase.FindStringSubmatch(template.URL); m != nil {
 		template.URL = "https://example.invalid" + template.URL[len(m[0])-len(m[2]):]
 	}
+	if len(h.SecretHeaders) > 0 {
+		headers := make(map[string]model.SecretHeader, len(h.SecretHeaders))
+		for name, sh := range h.SecretHeaders {
+			if IsSingleReference(sh.Secret) {
+				if len(sh.AllowedSecrets) == 0 {
+					return fmt.Errorf("dynamic secret_headers reference requires allowed_secrets")
+				}
+				if err := validateAllowedSecrets(sh.AllowedSecrets); err != nil {
+					return err
+				}
+				sh.Secret = sh.AllowedSecrets[0]
+			} else if len(sh.AllowedSecrets) > 0 {
+				return fmt.Errorf("allowed_secrets is only valid with dynamic secret_headers expressions")
+			}
+			headers[name] = sh
+		}
+		template.SecretHeaders = headers
+	}
 	return ValidateHTTP(&template)
+}
+
+func validateAllowedSecrets(names []string) error {
+	if len(names) == 0 || len(names) > 16 {
+		return fmt.Errorf("allowed_secrets must contain 1 to 16 secret names")
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !idPattern.MatchString(name) || seen[name] {
+			return fmt.Errorf("allowed_secrets must contain unique valid secret names")
+		}
+		seen[name] = true
+	}
+	return nil
 }
 
 func ValidateHTTP(h *model.HTTPRequest) error {
@@ -98,6 +134,14 @@ func ValidateHTTP(h *model.HTTPRequest) error {
 		if !idPattern.MatchString(value.Secret) || (value.Prefix != "" && value.Prefix != "Bearer " && value.Prefix != "Basic ") {
 			return fmt.Errorf("invalid secret reference or prefix")
 		}
+		if len(value.AllowedSecrets) > 0 {
+			if err := validateAllowedSecrets(value.AllowedSecrets); err != nil {
+				return err
+			}
+			if !slices.Contains(value.AllowedSecrets, value.Secret) {
+				return fmt.Errorf("secret %q is not in allowed_secrets", value.Secret)
+			}
+		}
 	}
 	return nil
 }
@@ -129,6 +173,44 @@ func ResolveHeaders(headers map[string]string, context map[string]any) (map[stri
 			return nil, fmt.Errorf("HTTP header %s must resolve to valid text", name)
 		}
 		out[name] = text
+	}
+	return out, nil
+}
+
+func HasSecretHeaderExpressions(headers map[string]model.SecretHeader) bool {
+	//workflowcheck:ignore the result is independent of iteration order
+	for _, v := range headers {
+		if IsSingleReference(v.Secret) {
+			return true
+		}
+	}
+	return false
+}
+
+func ResolveSecretHeaders(headers map[string]model.SecretHeader, context map[string]any) (map[string]model.SecretHeader, error) {
+	out := make(map[string]model.SecretHeader, len(headers))
+	names := make([]string, 0, len(headers))
+	//workflowcheck:ignore keys are sorted before resolving or returning an error
+	for name := range headers {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		h := headers[name]
+		if !IsSingleReference(h.Secret) {
+			out[name] = h
+			continue
+		}
+		resolved, err := Resolve(h.Secret, context)
+		if err != nil {
+			return nil, fmt.Errorf("could not resolve secret header %s", name)
+		}
+		text, ok := resolved.(string)
+		if !ok || !idPattern.MatchString(text) || !slices.Contains(h.AllowedSecrets, text) {
+			return nil, fmt.Errorf("resolved secret for header %s: %w", name, ErrSecretNotAllowed)
+		}
+		h.Secret = text
+		out[name] = h
 	}
 	return out, nil
 }

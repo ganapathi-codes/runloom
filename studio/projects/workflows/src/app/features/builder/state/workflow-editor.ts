@@ -513,11 +513,22 @@ export class WorkflowEditor {
   }
 
   setAPISecret(name: string): void {
-    const h = this.selectedStep?.http;
-    if (!h) return;
+    const step = this.selectedStep;
+    const h = step?.http;
+    if (!this.context.canEditWorkflow || !step || !h) return;
     h.secret_headers ??= {};
-    if (name) h.secret_headers['Authorization'] = { secret: name, prefix: 'Bearer ' };
-    else delete h.secret_headers['Authorization'];
+    if (name) {
+      const existing = h.secret_headers['Authorization'];
+      const next: { secret: string; prefix?: string; allowed_secrets?: string[] } = {
+        secret: name,
+        prefix: existing?.prefix ?? 'Bearer ',
+      };
+      if (name.startsWith('$') && existing?.allowed_secrets?.length) {
+        next.allowed_secrets = existing.allowed_secrets;
+      }
+      h.secret_headers['Authorization'] = next;
+    } else delete h.secret_headers['Authorization'];
+    this.stepDataDrafts.delete(step);
     this.context.markChanged();
   }
 

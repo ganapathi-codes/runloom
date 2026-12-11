@@ -61,17 +61,12 @@ func allRefs(d model.Definition, visit func(string, string)) {
 			visit("optional variable", path)
 		}
 	}
+	for _, secret := range definition.SecretNames(d) {
+		visit("secret", secret)
+	}
 	var walk func([]model.Step)
 	walk = func(steps []model.Step) {
 		for _, step := range steps {
-			if step.HTTP != nil {
-				for _, h := range step.HTTP.SecretHeaders {
-					visit("secret", h.Secret)
-				}
-			}
-			if step.Integration != nil && step.Integration.Secret != "" {
-				visit("secret", step.Integration.Secret)
-			}
 			if step.Integration != nil && step.Integration.ConnectionID != "" {
 				visit("slack connection", step.Integration.ConnectionID)
 			}
