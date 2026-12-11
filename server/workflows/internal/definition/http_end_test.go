@@ -78,3 +78,45 @@ func TestDynamicSecretHeaderAllowlistValidation(t *testing.T) {
 	}
 	require.ErrorContains(t, ValidateHTTPTemplate(staticWithAllow), "dynamic secret_headers")
 }
+
+func TestHTTPResponseHeadersValidationAndHints(t *testing.T) {
+	base := func() model.HTTPRequest {
+		return model.HTTPRequest{URL: "https://api.example.com/send", Method: "POST"}
+	}
+	ok := base()
+	ok.ResponseHeaders = []string{"X-Message-Id", "Retry-After", "Link", "ETag"}
+	require.NoError(t, ValidateHTTP(&ok))
+
+	hints, err := VariableHints(model.Definition{
+		SchemaVersion: "1.0", ID: "send", Name: "Send",
+		Steps: []model.Step{
+			{ID: "call", Type: "http", HTTP: &ok},
+			{ID: "after", Type: "wait", Seconds: 1},
+		},
+	}, "after")
+	require.NoError(t, err)
+	paths := map[string]VariableHint{}
+	for _, h := range hints {
+		paths[h.Path] = h
+	}
+	require.Equal(t, "string", paths["steps.call.output.headers.x-message-id"].Type)
+	require.Equal(t, "string", paths["steps.call.output.headers.retry-after"].Type)
+	require.Equal(t, "string", paths["steps.call.output.headers.link"].Type)
+
+	// Reject sensitive, redirect, duplicate, and invalid response headers.
+	for _, badHeaders := range [][]string{
+		{"Set-Cookie"}, {"Authorization"}, {"X-Api-Key"}, {"X-Auth-Token"}, {"X-Secret"},
+		{"X-Session-Id"}, {"X-Amz-Signature"}, {"X-Password"}, {"X-Credential"},
+		{"X-Jwt-Assertion"}, {"Location"}, {"Content-Location"}, {"Refresh"},
+		{"X-CSRF-Token"}, {"X-XSRF"}, {"X-Bearer"}, {"X-Passwd"}, {"X-Signing-Key"}, {"X-PHPSESSID"},
+		{"X-Message-Id", "x-message-id"}, {"Bad.Header"}, {""},
+	} {
+		h := base()
+		h.ResponseHeaders = badHeaders
+		require.Error(t, ValidateHTTP(&h), badHeaders)
+	}
+	// Preserve backward compatibility for non-secret request headers such as X-Auth-Email.
+	cfReq := base()
+	cfReq.Headers = map[string]string{"X-Auth-Email": "ops@example.com"}
+	require.NoError(t, ValidateHTTP(&cfReq))
+}

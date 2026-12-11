@@ -274,6 +274,13 @@ func StepOutputSchema(s model.Step) map[string]any {
 		properties[name] = map[string]any{"type": kind}
 		required = append(required, name)
 	}
+	if s.Type == "http" && s.HTTP != nil && len(s.HTTP.ResponseHeaders) > 0 {
+		headers := map[string]any{}
+		for _, name := range s.HTTP.ResponseHeaders {
+			headers[strings.ToLower(name)] = map[string]any{"type": "string"}
+		}
+		properties["headers"] = map[string]any{"type": "object", "properties": headers}
+	}
 	if s.Type == "approval" {
 		if s.ReviewForm != nil && s.ReviewForm.Mode == "verify" {
 			properties["changed_fields"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}

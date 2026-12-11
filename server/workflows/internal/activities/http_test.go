@@ -2,11 +2,14 @@ package activities
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -174,4 +177,245 @@ func TestPrivateHTTPRequiresTeamVariableAndExactHostname(t *testing.T) {
 	require.ErrorIs(t, check("team", "ORDERS", "other.example.test", "10.20.0.8"), errPrivateDestination)
 	require.NoError(t, check("team", "ORDERS", "orders.example.test", "10.20.0.8", "10.20.1.1"))
 	require.ErrorIs(t, check("team", "ORDERS", "orders.example.test", "10.20.0.8", "169.254.169.254"), errPrivateDestination)
+}
+
+func TestHTTPResponseHeadersAllowlistAndEncodedSecretScrubbing(t *testing.T) {
+	a := &HTTP{Secrets: testSecretResolver{}}
+	input := model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:             "https://api.example.com/send",
+			Method:          "POST",
+			SecretHeaders:   map[string]model.SecretHeader{"Authorization": {Secret: "api-key", Prefix: "Bearer "}},
+			ResponseHeaders: []string{"X-Message-Id", "X-Missing", "X-Multi", "X-Echo", "Link", "Operation-Location"},
+		},
+	}
+	client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Message-Id", "msg-123")
+		headers.Add("X-Multi", "one")
+		headers.Add("X-Multi", "two")
+		headers.Add("X-Echo", "leak-synthetic-test-value-here")
+		headers.Add("Link", `<https://user:pass@api.example.com/items?page=2&keyword=golang&pageToken=pt1&nextPageToken=pt2&$skiptoken=st1&page_token=next2&sort_key=created&access_token=upstream-secret&access_key=sk_live_secret&session_id=sess1&PHPSESSID=php1&X-Amz-Signature=deadbeef>; rel="next"`)
+		headers.Add("Operation-Location", `https://user:pass@api.example.com/ops/42?api-key=secret-key&session_id=s1&pageToken=pt1`)
+		headers.Add("Set-Cookie", "session=secret")
+		return &http.Response{
+			StatusCode: 202,
+			Header:     headers,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+		}, nil
+	})}
+	out, err := a.call(context.Background(), input, client)
+	require.NoError(t, err)
+	require.Equal(t, 202, out["status_code"])
+	headers := out["headers"].(map[string]any)
+	require.Equal(t, map[string]any{
+		"x-message-id":       "msg-123",
+		"x-multi":            "one, two",
+		"x-echo":             "leak-[REDACTED]-here",
+		"link":               `<https://api.example.com/items?page=2&keyword=golang&pageToken=pt1&nextPageToken=pt2&$skiptoken=st1&page_token=next2&sort_key=created&access_token=[REDACTED]&access_key=[REDACTED]&session_id=[REDACTED]&PHPSESSID=[REDACTED]&X-Amz-Signature=[REDACTED]>; rel="next"`,
+		"operation-location": `https://api.example.com/ops/42?api-key=[REDACTED]&session_id=[REDACTED]&pageToken=pt1`,
+	}, headers)
+	require.Equal(t, "<[REDACTED]>", sanitizeLinkHeader(`<https://user:pass@api.example.com/items?access_token=secret`))
+	require.Equal(t, "[REDACTED]", sanitizeLinkHeader(`rel="unterminated, <https://user:pass@api.example.com/items?access_token=secret>`))
+	_, hasMissing := headers["x-missing"]
+	require.False(t, hasMissing)
+	_, hasCookie := headers["set-cookie"]
+	require.False(t, hasCookie)
+
+	oversized := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Message-Id", strings.Repeat("a", 8193))
+		return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	_, err = a.call(context.Background(), input, oversized)
+	require.ErrorContains(t, err, "8 KiB")
+
+	// Encoded secret scrubbing across base64/hex/URL/RFC 3986 and single-pass replacer safety.
+	const rawSecret = "my sec+ret/val=1?"
+	a2 := &HTTP{Secrets: funcSecretResolver(func(_, _ string) (string, error) { return rawSecret, nil })}
+	rfc3986 := strings.ReplaceAll(url.QueryEscape(rawSecret), "+", "%20")
+	payload, _ := json.Marshal(map[string]string{
+		"raw":           rawSecret,
+		"b64_std":       base64.StdEncoding.EncodeToString([]byte(rawSecret)),
+		"b64_raw":       base64.RawStdEncoding.EncodeToString([]byte(rawSecret)),
+		"b64_url":       base64.URLEncoding.EncodeToString([]byte(rawSecret)),
+		"b64_raw_url":   base64.RawURLEncoding.EncodeToString([]byte(rawSecret)),
+		"hex_lower":     hex.EncodeToString([]byte(rawSecret)),
+		"hex_upper":     strings.ToUpper(hex.EncodeToString([]byte(rawSecret))),
+		"url_upper":     url.QueryEscape(rawSecret),
+		"url_lower_pct": lowerPercentHex(url.QueryEscape(rawSecret)),
+		"rfc3986_upper": rfc3986,
+		"rfc3986_lower": lowerPercentHex(rfc3986),
+		"path_lower":    lowerPercentHex(url.PathEscape(rawSecret)),
+	})
+	encClient := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(payload)))}, nil
+	})}
+	out2, err := a2.call(context.Background(), model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:           "https://api.example.com/echo",
+			Method:        "GET",
+			SecretHeaders: map[string]model.SecretHeader{"Authorization": {Secret: "api-key", Prefix: "Bearer "}},
+		},
+	}, encClient)
+	require.NoError(t, err)
+	body2 := out2["body"].(map[string]any)
+	for k, v := range body2 {
+		require.Equal(t, "[REDACTED]", v, "variant %s leaked: %v", k, v)
+	}
+	require.Equal(t, "[REDACTED]", redactHTTP("REDACT", []string{"REDACT", "ACT"}))
+	shortVars := secretRedactionVariants("ab")
+	require.Contains(t, shortVars, "ab")
+	require.Contains(t, shortVars, base64.StdEncoding.EncodeToString([]byte("ab")))
+	require.NotContains(t, shortVars, hex.EncodeToString([]byte("ab")))
+	shortPctVars := secretRedactionVariants("a/b")
+	require.Contains(t, shortPctVars, "a%2Fb")
+	require.Contains(t, shortPctVars, "a%2fb")
+}
+
+func TestHTTPResponseHeadersEmbeddedURLsFragmentsAndFinalSize(t *testing.T) {
+	// URLs inside a header value are cleaned, not only values that are a URL by themselves.
+	raw := "next=https://example.test/?pageToken=p1&session_id=fixture"
+	require.Equal(t, "next=https://example.test/?pageToken=p1&session_id=[REDACTED]", sanitizeResponseHeaderValues("x-next-page", []string{raw}, raw))
+	two := `first="https://a.example.test/?access_token=t1"; second=<HTTPS://b.example.test/p?sort_key=k&api_key=k2>`
+	require.Equal(t, `first="https://a.example.test/?access_token=[REDACTED]"; second=<https://b.example.test/p?sort_key=k&api_key=[REDACTED]>`, sanitizeResponseHeaderValues("x-links", []string{two}, two))
+	plain := "no url here, retry=5"
+	require.Equal(t, plain, sanitizeResponseHeaderValues("x-plain", []string{plain}, plain))
+
+	// Encoded delimiters in a fragment stay encoded when another fragment parameter is masked.
+	require.Equal(t, "https://example.test/p#pageToken=a%26b&session_id=[REDACTED]", sanitizeLinkTarget("https://example.test/p#pageToken=a%26b&session_id=fixture"))
+	require.Equal(t, "https://example.test/p#pageToken=a%26b", sanitizeLinkTarget("https://example.test/p#pageToken=a%26b"))
+
+	// The 8 KiB cap applies to the value after resolved secrets are masked.
+	a := &HTTP{Secrets: funcSecretResolver(func(_, _ string) (string, error) { return "abcd", nil })}
+	input := model.HTTPActivityInput{TeamID: "team-a", Request: model.HTTPRequest{
+		URL: "https://api.example.com/send", Method: "POST",
+		SecretHeaders:   map[string]model.SecretHeader{"Authorization": {Secret: "api-key"}},
+		ResponseHeaders: []string{"X-Echo"},
+	}}
+	grows := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Echo", strings.Repeat("abcd", 2000))
+		return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	_, err := a.call(context.Background(), input, grows)
+	require.ErrorContains(t, err, "8 KiB")
+
+	// URL cleaning must not re-encode part of a secret before it is scrubbed.
+	odd := &HTTP{Secrets: funcSecretResolver(func(_, _ string) (string, error) { return "p{q r", nil })}
+	echo := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Echo", "see https://h.test/x/p{q r end")
+		return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	out, err := odd.call(context.Background(), input, echo)
+	require.NoError(t, err)
+	got := out["headers"].(map[string]any)["x-echo"].(string)
+	require.NotContains(t, got, "p{q")
+	require.NotContains(t, got, "p%7Bq")
+	require.Contains(t, got, "[REDACTED]")
+}
+
+type funcSecretResolver func(string, string) (string, error)
+
+func (f funcSecretResolver) Resolve(_ context.Context, team, name string) (string, error) {
+	return f(team, name)
+}
+
+func TestHTTPResponseHeaderURLKeepsApostropheInsideURL(t *testing.T) {
+	cases := map[string]string{
+		// An unquoted apostrophe is part of the URL, so the whole credential is masked.
+		"https://user:pa'ss@h.test/x":              "https://h.test/x",
+		"https://h.test/cb?access_token=ab'cd&x=1": "https://h.test/cb?access_token=[REDACTED]&x=1",
+		"see https://h.test/a?pageToken=p'q next":  "see https://h.test/a?pageToken=p'q next",
+		// A quote that opens the URL still closes it.
+		"next='https://h.test/a?session_id=s1', other": "next='https://h.test/a?session_id=[REDACTED]', other",
+		"next='https://h.test/a?session_id=s1'":        "next='https://h.test/a?session_id=[REDACTED]'",
+		// Inside a quoted URL, only an apostrophe before a separator closes it.
+		"next='https://h.test/o'brien?access_token=SECRET1'": "next='https://h.test/o'brien?access_token=[REDACTED]'",
+		"next='https://h.test/a?access_token=ab'cd'":         "next='https://h.test/a?access_token=[REDACTED]'",
+		"next='https://user:pa'ss@h.test/x'; rel=next":       "next='https://h.test/x'; rel=next",
+	}
+	for raw, want := range cases {
+		got := sanitizeResponseHeaderValues("x-next", []string{raw}, raw)
+		require.Equal(t, want, got, raw)
+		require.NotContains(t, got, "ss@", raw)
+		require.NotContains(t, got, "'cd", raw)
+		require.NotContains(t, got, "SECRET1", raw)
+	}
+}
+
+func TestHTTPResponseHeaderCleansQuotedLinkParamsAndRelativeURLs(t *testing.T) {
+	cases := []struct{ name, raw, want string }{
+		{"link", `<https://h.test/a?page=2>; rel="next"; anchor="https://h.test/b?session_id=s1&page=3"`, `<https://h.test/a?page=2>; rel="next"; anchor="https://h.test/b?session_id=[REDACTED]&page=3"`},
+		{"link", `<https://h.test/a>; title="say \"hi\""`, `<https://h.test/a>; title="say \"hi\""`},
+		{"operation-location", "/jobs/1?access_token=abc&page=2", "/jobs/1?access_token=[REDACTED]&page=2"},
+		{"operation-location", "//user:pw@h.test/x", "//h.test/x"},
+		{"operation-location", "?sig=abc", "?sig=[REDACTED]"},
+		// Ordinary relative paths keep their exact spelling.
+		{"operation-location", "/jobs/a|b?page=2", "/jobs/a|b?page=2"},
+		{"x-note", "/not a url?token=x", "/not a url?token=x"},
+		// Link parameters outside double quotes, relative anchors, credential names and
+		// escaped quotes are cleaned too.
+		{"link", `<https://h.test/a>; anchor='https://h.test/b?session_id=s1'`, `<https://h.test/a>; anchor='https://h.test/b?session_id=[REDACTED]'`},
+		{"link", `<https://h.test/a>; anchor=https://h.test/b?session_id=s1, <https://h.test/c>; rel="next"`, `<https://h.test/a>; anchor=https://h.test/b?session_id=[REDACTED], <https://h.test/c>; rel="next"`},
+		{"link", `<https://h.test/a>; anchor="//h.test/b?session_id=s1"`, `<https://h.test/a>; anchor="//h.test/b?session_id=[REDACTED]"`},
+		{"link", `<https://h.test/a>; anchor="/b?session_id=s1"`, `<https://h.test/a>; anchor="/b?session_id=[REDACTED]"`},
+		{"link", `<https://h.test/a>; anchor='/b?page=2;session_id=s1'`, `<https://h.test/a>; anchor='/b?page=2;session_id=[REDACTED]'`},
+		{"link", `<https://h.test/a>; anchor=/b?page=2;session_id=s1`, `<https://h.test/a>; anchor=/b?page=2;session_id=[REDACTED]`},
+		{"link", `<https://h.test/a>; sig="abc"; rel="next"`, `<https://h.test/a>; sig="[REDACTED]"; rel="next"`},
+		{"link", `<https://h.test/a>; anchor="https://h.test/b?p=\"&session_id=s1"`, `<https://h.test/a>; anchor="https://h.test/b?p=%22&session_id=[REDACTED]"`},
+		{"link", `<https://h.test/a>; rel=next; title=o'brien, <https://h.test/c>; anchor="/c?page=2"`, `<https://h.test/a>; rel=next; title=o'brien, <https://h.test/c>; anchor="/c?page=2"`},
+		// A URL without a leading slash or scheme is cleaned too.
+		{"operation-location", "jobs/1?sig=abc", "jobs/1?sig=[REDACTED]"},
+		{"operation-location", "./jobs/1?sig=abc", "./jobs/1?sig=[REDACTED]"},
+		{"x-refresh", "0;url=/login?session_id=s1", "0;url=/login?session_id=[REDACTED]"},
+		{"x-owner", "user@example.com", "user@example.com"},
+		{"x-next", "next=https://h.test/x?page=2", "next=https://h.test/x?page=2"},
+		// Path parameters and ; separators hold session ids too.
+		{"operation-location", "https://h.test/app;jsessionid=ABC/x?page=2", "https://h.test/app;jsessionid=[REDACTED]/x?page=2"},
+		{"operation-location", "/app;jsessionid=ABC?page=2;sid=s2", "/app;jsessionid=[REDACTED]?page=2;sid=[REDACTED]"},
+		{"x-cache", "max-age=0;must-revalidate", "max-age=0;must-revalidate"},
+	}
+	for _, c := range cases {
+		require.Equal(t, c.want, sanitizeResponseHeaderValues(c.name, []string{c.raw}, c.raw), c.raw)
+	}
+	require.Equal(t, "[REDACTED]", sanitizeResponseHeaderValues("link", []string{`<https://h.test/a>; anchor="https://h.test/b?session_id=s1`}, `<https://h.test/a>; anchor="https://h.test/b?session_id=s1`))
+}
+
+func TestHTTPResponseHeaderScrubsMixedCaseSecretBeforeURLCleaning(t *testing.T) {
+	// URL cleaning re-escapes a path with | in it and turns %2f into /, so a mixed-case
+	// encoded secret must be masked before cleaning, not only after it.
+	a := &HTTP{Secrets: funcSecretResolver(func(_, _ string) (string, error) { return "ab/cd?ef", nil })}
+	input := model.HTTPActivityInput{TeamID: "team-a", Request: model.HTTPRequest{
+		URL: "https://api.example.com/send", Method: "POST",
+		SecretHeaders:   map[string]model.SecretHeader{"Authorization": {Secret: "api-key"}},
+		ResponseHeaders: []string{"X-Next", "Operation-Location"},
+	}}
+	client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Next", "https://h.test/x/ab%2fcd%3Fef|z")
+		headers.Add("Operation-Location", "/x/ab%2fcd%3Fef|z?sig=1")
+		return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	out, err := a.call(context.Background(), input, client)
+	require.NoError(t, err)
+	for name, value := range out["headers"].(map[string]any) {
+		got := value.(string)
+		require.Contains(t, got, "REDACTED", name)
+		for _, leak := range []string{"ab/cd", "cd%3F", "cd?ef", "ab%2f", "ab%2F", "sig=1"} {
+			require.NotContains(t, got, leak, name)
+		}
+	}
+}
+
+func TestHTTPSecretScrubMatchesMixedCasePercentEscapes(t *testing.T) {
+	replacer := newSecretReplacer(secretRedactionVariants("a/b?c"))
+	for _, raw := range []string{"x=a%2fb%3Fc", "x=a%2Fb%3fc", "x=a%2Fb%3Fc", "x=a%2fb%3fc"} {
+		require.Equal(t, "x=[REDACTED]", redactWithReplacer(raw, replacer), raw)
+	}
+	// Values without the secret keep their escapes as they are.
+	require.Equal(t, "x=a%2fz", redactWithReplacer("x=a%2fz", replacer))
 }
