@@ -80,6 +80,7 @@ export interface WorkflowStep {
     handled_statuses?: number[];
     headers?: Record<string, string>;
     secret_headers?: Record<string, { secret: string; prefix?: string; allowed_secrets?: string[] }>;
+    response_headers?: string[];
     body?: unknown;
   };
   definition_id?: string;

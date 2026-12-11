@@ -2,11 +2,14 @@ package activities
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -174,4 +177,104 @@ func TestPrivateHTTPRequiresTeamVariableAndExactHostname(t *testing.T) {
 	require.ErrorIs(t, check("team", "ORDERS", "other.example.test", "10.20.0.8"), errPrivateDestination)
 	require.NoError(t, check("team", "ORDERS", "orders.example.test", "10.20.0.8", "10.20.1.1"))
 	require.ErrorIs(t, check("team", "ORDERS", "orders.example.test", "10.20.0.8", "169.254.169.254"), errPrivateDestination)
+}
+
+func TestHTTPResponseHeadersAllowlistAndEncodedSecretScrubbing(t *testing.T) {
+	a := &HTTP{Secrets: testSecretResolver{}}
+	input := model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:             "https://api.example.com/send",
+			Method:          "POST",
+			SecretHeaders:   map[string]model.SecretHeader{"Authorization": {Secret: "api-key", Prefix: "Bearer "}},
+			ResponseHeaders: []string{"X-Message-Id", "X-Missing", "X-Multi", "X-Echo", "Link"},
+		},
+	}
+	client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Message-Id", "msg-123")
+		headers.Add("X-Multi", "one")
+		headers.Add("X-Multi", "two")
+		headers.Add("X-Echo", "leak-synthetic-test-value-here")
+		headers.Add("Link", `<https://user:pass@api.example.com/items?page=2&access_token=upstream-secret&access_key=sk_live_secret&X-Amz-Signature=deadbeef&page_token=next2>; rel="next"`)
+		headers.Add("Set-Cookie", "session=secret")
+		return &http.Response{
+			StatusCode: 202,
+			Header:     headers,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+		}, nil
+	})}
+	out, err := a.call(context.Background(), input, client)
+	require.NoError(t, err)
+	require.Equal(t, 202, out["status_code"])
+	headers := out["headers"].(map[string]any)
+	require.Equal(t, map[string]any{
+		"x-message-id": "msg-123",
+		"x-multi":      "one, two",
+		"x-echo":       "leak-[REDACTED]-here",
+		"link":         `<https://api.example.com/items?page=2&access_token=[REDACTED]&access_key=[REDACTED]&X-Amz-Signature=[REDACTED]&page_token=next2>; rel="next"`,
+	}, headers)
+	require.Equal(t, "<[REDACTED]>", sanitizeLinkHeader(`<https://user:pass@api.example.com/items?access_token=secret`))
+	require.Equal(t, "[REDACTED]", sanitizeLinkHeader(`rel="unterminated, <https://user:pass@api.example.com/items?access_token=secret>`))
+	_, hasMissing := headers["x-missing"]
+	require.False(t, hasMissing)
+	_, hasCookie := headers["set-cookie"]
+	require.False(t, hasCookie)
+
+	oversized := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Message-Id", strings.Repeat("a", 8193))
+		return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	_, err = a.call(context.Background(), input, oversized)
+	require.ErrorContains(t, err, "8 KiB")
+
+	// Encoded secret scrubbing across base64/hex/URL/RFC 3986 and single-pass replacer safety.
+	const rawSecret = "my sec+ret/val=1?"
+	a2 := &HTTP{Secrets: funcSecretResolver(func(_, _ string) (string, error) { return rawSecret, nil })}
+	rfc3986 := strings.ReplaceAll(url.QueryEscape(rawSecret), "+", "%20")
+	payload, _ := json.Marshal(map[string]string{
+		"raw":           rawSecret,
+		"b64_std":       base64.StdEncoding.EncodeToString([]byte(rawSecret)),
+		"b64_raw":       base64.RawStdEncoding.EncodeToString([]byte(rawSecret)),
+		"b64_url":       base64.URLEncoding.EncodeToString([]byte(rawSecret)),
+		"b64_raw_url":   base64.RawURLEncoding.EncodeToString([]byte(rawSecret)),
+		"hex_lower":     hex.EncodeToString([]byte(rawSecret)),
+		"hex_upper":     strings.ToUpper(hex.EncodeToString([]byte(rawSecret))),
+		"url_upper":     url.QueryEscape(rawSecret),
+		"url_lower_pct": lowerPercentHex(url.QueryEscape(rawSecret)),
+		"rfc3986_upper": rfc3986,
+		"rfc3986_lower": lowerPercentHex(rfc3986),
+		"path_lower":    lowerPercentHex(url.PathEscape(rawSecret)),
+	})
+	encClient := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(payload)))}, nil
+	})}
+	out2, err := a2.call(context.Background(), model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:           "https://api.example.com/echo",
+			Method:        "GET",
+			SecretHeaders: map[string]model.SecretHeader{"Authorization": {Secret: "api-key", Prefix: "Bearer "}},
+		},
+	}, encClient)
+	require.NoError(t, err)
+	body2 := out2["body"].(map[string]any)
+	for k, v := range body2 {
+		require.Equal(t, "[REDACTED]", v, "variant %s leaked: %v", k, v)
+	}
+	require.Equal(t, "[REDACTED]", redactHTTP("REDACT", []string{"REDACT", "ACT"}))
+	shortVars := secretRedactionVariants("ab")
+	require.Contains(t, shortVars, "ab")
+	require.Contains(t, shortVars, base64.StdEncoding.EncodeToString([]byte("ab")))
+	require.NotContains(t, shortVars, hex.EncodeToString([]byte("ab")))
+	shortPctVars := secretRedactionVariants("a/b")
+	require.Contains(t, shortPctVars, "a%2Fb")
+	require.Contains(t, shortPctVars, "a%2fb")
+}
+
+type funcSecretResolver func(string, string) (string, error)
+
+func (f funcSecretResolver) Resolve(_ context.Context, team, name string) (string, error) {
+	return f(team, name)
 }

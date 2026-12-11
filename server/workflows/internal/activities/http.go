@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -148,8 +150,9 @@ func (a *HTTP) call(ctx context.Context, input model.HTTPActivityInput, client *
 			return fail("secret unavailable for this team")
 		}
 		request.Header.Set(name, reference.Prefix+value)
-		redactions = append(redactions, value, base64.StdEncoding.EncodeToString([]byte(value)), url.QueryEscape(value), url.PathEscape(value))
+		redactions = append(redactions, secretRedactionVariants(value)...)
 	}
+	replacer := newSecretReplacer(redactions)
 	response, err := client.Do(request)
 	if errors.Is(err, errPrivateDestination) {
 		return fail(errPrivateDestination.Error())
@@ -175,36 +178,233 @@ func (a *HTTP) call(ctx context.Context, input model.HTTPActivityInput, client *
 			return fail("API response must be JSON")
 		}
 	}
-	return map[string]any{"status_code": response.StatusCode, "body": redactHTTP(data, redactions)}, nil
+	out := map[string]any{"status_code": response.StatusCode, "body": redactWithReplacer(data, replacer)}
+	if len(h.ResponseHeaders) > 0 {
+		headers := map[string]any{}
+		for _, name := range h.ResponseHeaders {
+			values := response.Header.Values(name)
+			if len(values) == 0 {
+				continue
+			}
+			joined := strings.Join(values, ", ")
+			if len(joined) > 8192 {
+				return fail("API response header exceeds 8 KiB")
+			}
+			lowerName := strings.ToLower(name)
+			if lowerName == "link" {
+				joined = sanitizeLinkHeader(joined)
+			}
+			headers[lowerName] = redactWithReplacer(joined, replacer)
+		}
+		out["headers"] = headers
+	}
+	return out, nil
+}
+
+func sanitizeLinkHeader(raw string) string {
+	var out strings.Builder
+	out.Grow(len(raw))
+	inQuotes := false
+	escaped := false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if inQuotes {
+			out.WriteByte(ch)
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inQuotes = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inQuotes = true
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '<' {
+			end := strings.IndexByte(raw[i+1:], '>')
+			if end < 0 {
+				out.WriteString("<[REDACTED]>")
+				break
+			}
+			target := raw[i+1 : i+1+end]
+			out.WriteByte('<')
+			out.WriteString(sanitizeLinkTarget(target))
+			out.WriteByte('>')
+			i += end + 1
+			continue
+		}
+		out.WriteByte(ch)
+	}
+	if inQuotes {
+		return "[REDACTED]"
+	}
+	return out.String()
+}
+
+func sanitizeLinkTarget(target string) string {
+	u, err := url.Parse(strings.TrimSpace(target))
+	if err != nil {
+		return "[REDACTED]"
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		u.RawQuery = sanitizeQueryString(u.RawQuery)
+	}
+	if strings.Contains(u.Fragment, "=") {
+		u.Fragment = sanitizeQueryString(u.Fragment)
+	}
+	return u.String()
+}
+
+func sanitizeQueryString(rawQuery string) string {
+	parts := strings.Split(rawQuery, "&")
+	changed := false
+	for i, part := range parts {
+		key, _, hasVal := strings.Cut(part, "=")
+		if !hasVal {
+			continue
+		}
+		decoded, err := url.QueryUnescape(key)
+		if err != nil {
+			decoded = key
+		}
+		if isCredentialQueryParam(strings.ToLower(strings.TrimSpace(decoded))) {
+			parts[i] = key + "=[REDACTED]"
+			changed = true
+		}
+	}
+	if !changed {
+		return rawQuery
+	}
+	return strings.Join(parts, "&")
+}
+
+func isCredentialQueryParam(lower string) bool {
+	switch lower {
+	case "page_token", "next_page_token", "prev_page_token", "page-token", "next-page-token", "prev-page-token", "continuation_token", "continuation-token", "cursor_token",
+		"idempotency_key", "idempotency-key", "sort_key", "sort-key", "page_key", "page-key", "cursor_key", "cursor-key", "next_key", "next-key", "start_key", "start-key", "last_evaluated_key", "last-evaluated-key":
+		return false
+	case "auth", "sig", "jwt", "pwd", "pass", "session":
+		return true
+	}
+	for _, needle := range []string{"key", "token", "secret", "password", "passwd", "signature", "credential", "authorization", "cookie", "bearer"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func newSecretReplacer(secrets []string) *strings.Replacer {
+	ordered := uniqueLongestFirst(secrets)
+	if len(ordered) == 0 {
+		return nil
+	}
+	pairs := make([]string, 0, len(ordered)*2)
+	for _, secret := range ordered {
+		pairs = append(pairs, secret, "[REDACTED]")
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 func redactHTTP(value any, secrets []string) any {
+	return redactWithReplacer(value, newSecretReplacer(secrets))
+}
+
+func redactWithReplacer(value any, replacer *strings.Replacer) any {
 	switch v := value.(type) {
 	case string:
-		for _, secret := range secrets {
-			if secret != "" {
-				v = strings.ReplaceAll(v, secret, "[REDACTED]")
-			}
+		if replacer != nil {
+			return replacer.Replace(v)
 		}
 		return v
 	case []any:
 		for i := range v {
-			v[i] = redactHTTP(v[i], secrets)
+			v[i] = redactWithReplacer(v[i], replacer)
 		}
 		return v
 	case map[string]any:
 		clean := map[string]any{}
 		for key, item := range v {
-			name := redactHTTP(key, secrets).(string)
+			name := redactWithReplacer(key, replacer).(string)
 			lower := strings.ToLower(key)
 			if strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key") {
 				clean[name] = "[REDACTED]"
 			} else {
-				clean[name] = redactHTTP(item, secrets)
+				clean[name] = redactWithReplacer(item, replacer)
 			}
 		}
 		return clean
 	default:
 		return value
 	}
+}
+
+func lowerPercentHex(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			b.WriteByte('%')
+			b.WriteString(strings.ToLower(s[i+1 : i+3]))
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func secretRedactionVariants(value string) []string {
+	if value == "" {
+		return nil
+	}
+	raw := []byte(value)
+	qe := url.QueryEscape(value)
+	qe20 := strings.ReplaceAll(qe, "+", "%20")
+	pe := url.PathEscape(value)
+	stdB64 := base64.StdEncoding.EncodeToString(raw)
+	if len(value) < 4 {
+		// Retain baseline and percent-escaped redaction forms for short values while avoiding short hex/unpadded substrings.
+		return []string{value, stdB64, qe, lowerPercentHex(qe), qe20, lowerPercentHex(qe20), pe, lowerPercentHex(pe)}
+	}
+	hexLower := hex.EncodeToString(raw)
+	return []string{
+		value,
+		stdB64,
+		base64.RawStdEncoding.EncodeToString(raw),
+		base64.URLEncoding.EncodeToString(raw),
+		base64.RawURLEncoding.EncodeToString(raw),
+		hexLower,
+		strings.ToUpper(hexLower),
+		qe,
+		lowerPercentHex(qe),
+		qe20,
+		lowerPercentHex(qe20),
+		pe,
+		lowerPercentHex(pe),
+	}
+}
+
+func uniqueLongestFirst(items []string) []string {
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) > len(out[j])
+		}
+		return out[i] < out[j]
+	})
+	return out
 }

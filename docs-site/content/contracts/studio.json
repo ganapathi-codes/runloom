@@ -20222,6 +20222,16 @@
                     "uniqueItems": true,
                     "maxItems": 200,
                     "description": "Return these HTTP errors as bounded JSON results instead of raising an activity failure."
+                  },
+                  "response_headers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$"
+                    },
+                    "uniqueItems": true,
+                    "maxItems": 16,
+                    "description": "Allowlisted non-sensitive response headers returned under output.headers with lowercase keys."
                   }
                 }
               },
