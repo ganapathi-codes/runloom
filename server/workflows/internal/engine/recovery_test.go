@@ -298,3 +298,60 @@ func TestContinueOnErrorPropagatesSignalHandlerFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestRepeatWithDynamicExpressionsAndBoundsEnforcement(t *testing.T) {
+	d, err := definition.Normalize(model.Definition{
+		SchemaVersion: "1.0", ID: "dyn-rep", Name: "DynamicRepeat",
+		Steps: []model.Step{{
+			ID: "poll", Type: "repeat",
+			Repeat: &model.Repeat{
+				Until:         &model.ConditionExpression{Left: "${loop.index}", Operator: "equals", Right: 2},
+				MaxIterations: "${input.max_iterations}",
+				WaitSeconds:   "${input.wait_seconds}",
+				Output:        "${loop.index}",
+			},
+			Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "pause", Type: "wait", Seconds: 1}}}},
+		}},
+		Output: "${steps.poll.output}",
+	})
+	require.NoError(t, err)
+
+	suite := testsuite.WorkflowTestSuite{}
+	env := suite.NewTestWorkflowEnvironment()
+	start := env.Now()
+	env.ExecuteWorkflow(RunloomWorkflow, model.RunInput{
+		Definition: d,
+		Input:      map[string]any{"max_iterations": float64(4), "wait_seconds": float64(5)},
+	})
+	require.NoError(t, env.GetWorkflowError())
+	var result model.RunResult
+	require.NoError(t, env.GetWorkflowResult(&result))
+	require.Equal(t, map[string]any{"iterations": float64(3), "result": float64(2)}, result.Output)
+	// 3 body waits (1s each) + 2 inter-iteration sleeps (5s each) = 13s.
+	require.Equal(t, 13*time.Second, env.Now().Sub(start))
+
+	for _, tc := range []struct {
+		name  string
+		input map[string]any
+	}{
+		{"over_max_iterations", map[string]any{"max_iterations": float64(101), "wait_seconds": float64(1)}},
+		{"negative_wait", map[string]any{"max_iterations": float64(2), "wait_seconds": float64(-1)}},
+		{"fractional", map[string]any{"max_iterations": 2.5, "wait_seconds": float64(1)}},
+		{"non_number", map[string]any{"max_iterations": "3", "wait_seconds": float64(1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := suite.NewTestWorkflowEnvironment()
+			e.ExecuteWorkflow(RunloomWorkflow, model.RunInput{Definition: d, Input: tc.input})
+			require.ErrorContains(t, e.GetWorkflowError(), "IterationLimit")
+		})
+	}
+
+	t.Run("missing_expression_path_not_wrapped_as_iteration_limit", func(t *testing.T) {
+		e := suite.NewTestWorkflowEnvironment()
+		e.ExecuteWorkflow(RunloomWorkflow, model.RunInput{Definition: d, Input: map[string]any{"wait_seconds": float64(1)}})
+		err := e.GetWorkflowError()
+		require.Error(t, err)
+		require.ErrorContains(t, err, "value reference not found")
+		require.NotContains(t, err.Error(), "IterationLimit")
+	})
+}

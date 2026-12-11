@@ -298,6 +298,11 @@ func normalizeStep(step model.Step, index, length int, seen, seenSignals map[str
 	}
 	switch step.Type {
 	case "transform", "collection", "merge", "foreach", "repeat", "guard", "fail", "integration":
+		if step.Type == "repeat" && step.Repeat != nil && step.Repeat.WaitSeconds == nil {
+			rep := *step.Repeat
+			rep.WaitSeconds = 0
+			step.Repeat = &rep
+		}
 		if err := validateBuildingNode(step); err != nil {
 			return step, fmt.Errorf("%s: %w", stepPath, err)
 		}

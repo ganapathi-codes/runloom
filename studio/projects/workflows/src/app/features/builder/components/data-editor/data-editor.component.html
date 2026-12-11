@@ -5,8 +5,8 @@
     <label>Comparison<select [(ngModel)]="until.operator" (ngModelChange)="changed.emit()"><option *ngFor="let op of comparisons" [value]="op">{{ op }}</option></select></label>
     <label *ngIf="until.operator !== 'exists'">Compare with<input [ngModel]="display(until.right)" (ngModelChange)="until.right=value($event); changed.emit()" /></label>
     </ng-container>
-    <label>Maximum iterations<input type="number" min="1" max="100" [(ngModel)]="loop.max_iterations" (ngModelChange)="changed.emit()" /></label>
-    <label>Seconds between iterations<input type="number" min="0" max="86400" [(ngModel)]="loop.wait_seconds" (ngModelChange)="changed.emit()" /></label>
+    <label>Maximum iterations<input aria-label="Repeat maximum iterations" [ngModel]="display(loop.max_iterations)" (ngModelChange)="loop.max_iterations = repeatBound($event); changed.emit()" /></label>
+    <label>Seconds between iterations<input aria-label="Repeat wait seconds" [ngModel]="display(loop.wait_seconds ?? '')" (ngModelChange)="loop.wait_seconds = repeatBound($event); changed.emit()" (blur)="normalizeRepeatWait()" /></label>
     <label>Result on success<input [ngModel]="display(loop.output)" (ngModelChange)="loop.output=value($event); changed.emit()" /></label>
     <button type="button" (click)="addBodyNode.emit()">Add node to loop body</button>
   </ng-container>
