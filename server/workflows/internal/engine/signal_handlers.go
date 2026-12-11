@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/itsneel/runloom/workflows/internal/definition"
 	"github.com/itsneel/runloom/workflows/internal/model"
-	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
@@ -72,7 +72,7 @@ func newSignalHandlers(ctx workflow.Context, runner *interpreter, cancel workflo
 			state.Pending--
 			state.InvocationID = fmt.Sprintf("%s-%d", next.handler.ID, state.Completed+1)
 			runner.state.SignalHandlers[next.handler.SignalName] = state
-			local := definition.Context{Env: runner.input.Env, Input: runner.input.Input, Steps: map[string]any{}, Signal: map[string]any{"payload": next.event.Payload, "actor": next.event.Actor, "name": next.event.SignalName, "event_id": next.event.EventID}}
+			local := definition.Context{Env: runner.input.Env, Run: runner.run, Input: runner.input.Input, Steps: map[string]any{}, Signal: map[string]any{"payload": next.event.Payload, "actor": next.event.Actor, "name": next.event.SignalName, "event_id": next.event.EventID}}
 			child := *runner
 			child.handlerRoot = true
 			child.ended = false
