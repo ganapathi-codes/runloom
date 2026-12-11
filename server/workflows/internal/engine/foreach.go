@@ -77,6 +77,14 @@ func (r *interpreter) executeForEach(ctx workflow.Context, step model.Step, valu
 		for index := start; index < end; index++ {
 			var result iterationResult
 			results.Receive(ctx, &result)
+			if step.ContinueOnError {
+				if result.err != nil {
+					out[result.index] = map[string]any{"status": "failed", "error": classifyStepError(result.err)}
+				} else {
+					out[result.index] = map[string]any{"status": "completed", "output": result.value}
+				}
+				continue
+			}
 			if result.err != nil && failure == nil {
 				failure = result.err
 				cancel()
@@ -84,7 +92,11 @@ func (r *interpreter) executeForEach(ctx workflow.Context, step model.Step, valu
 			out[result.index] = result.value
 		}
 		cancel()
-		if failure != nil {
+		if step.ContinueOnError {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		} else if failure != nil {
 			return nil, failure
 		}
 		// Abort before starting another batch if collected output exceeds limits.

@@ -77,3 +77,52 @@ func TestRunVariableHintsAndPromptMappings(t *testing.T) {
 	}}
 	require.ErrorContains(t, ValidatePromptMappings(invalid), "unavailable prompt input reference run.unknown")
 }
+
+func TestContinueOnErrorValidationAndVariableScope(t *testing.T) {
+	fe := model.Definition{
+		SchemaVersion: "1.0", ID: "fe-iso", Name: "ForEach",
+		Steps: []model.Step{{
+			ID: "fan", Type: "foreach", ContinueOnError: true,
+			ForEach:  &model.ForEach{Items: []any{"a", "b"}, Concurrency: 2, Output: "${loop.item}"},
+			Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "w", Type: "wait", Seconds: 1}}}},
+		}},
+	}
+	normFE, err := Normalize(fe)
+	require.NoError(t, err)
+	feSchema := StepOutputSchema(normFE.Steps[0])
+	require.Equal(t, "array", feSchema["type"])
+	require.Contains(t, feSchema, "items")
+
+	par := model.Definition{
+		SchemaVersion: "1.0", ID: "par-iso", Name: "Parallel",
+		Steps: []model.Step{
+			{
+				ID: "fan", Type: "parallel", ContinueOnError: true,
+				Branches: []model.Branch{
+					{ID: "b1", Steps: []model.Step{{ID: "s1", Type: "wait", Seconds: 1}}},
+					{ID: "b2", Steps: []model.Step{{ID: "s2", Type: "wait", Seconds: 1}}},
+				},
+			},
+			{ID: "after", Type: "wait", Seconds: 1},
+		},
+	}
+	normPar, err := Normalize(par)
+	require.NoError(t, err)
+	hints, err := VariableHints(normPar, "after")
+	require.NoError(t, err)
+	byPath := map[string]VariableHint{}
+	for _, h := range hints {
+		byPath[h.Path] = h
+	}
+	require.True(t, byPath["steps.s1.output"].Optional)
+	require.True(t, byPath["steps.s2.output"].Optional)
+	require.Equal(t, "string", byPath["steps.fan.output.b1.status"].Type)
+	require.Equal(t, "string", byPath["steps.fan.output.b2.status"].Type)
+
+	bad := model.Definition{
+		SchemaVersion: "1.0", ID: "bad-coe", Name: "Bad",
+		Steps: []model.Step{{ID: "w", Type: "wait", Seconds: 1, ContinueOnError: true}},
+	}
+	_, err = Normalize(bad)
+	require.ErrorContains(t, err, "continue_on_error")
+}

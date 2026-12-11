@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+	"unicode/utf8"
 
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"go.temporal.io/sdk/temporal"
@@ -71,8 +72,32 @@ func (r *interpreter) finishNode(ctx workflow.Context, n *model.NodeExecution, o
 	if temporal.IsCanceledError(err) || errors.Is(err, workflow.ErrCanceled) {
 		n.Status = "cancelled"
 	}
-	n.Error = err.Error()
-	if len(n.Error) > 512 {
-		n.Error = n.Error[:512] + "…"
+	n.Error = truncateErrorMessage(err)
+}
+
+func truncateErrorMessage(err error) string {
+	message := err.Error()
+	if len(message) <= 512 {
+		return message
 	}
+	cut := 512
+	for cut > 0 && !utf8.RuneStart(message[cut]) {
+		cut--
+	}
+	return message[:cut] + "…"
+}
+
+func classifyStepError(err error) map[string]any {
+	kind := "StepFailed"
+	var app *temporal.ApplicationError
+	var timeout *temporal.TimeoutError
+	switch {
+	case errors.As(err, &app) && app.Type() != "":
+		kind = app.Type()
+	case errors.As(err, &timeout):
+		kind = "Timeout"
+	case temporal.IsCanceledError(err) || errors.Is(err, workflow.ErrCanceled):
+		kind = "Cancelled"
+	}
+	return map[string]any{"type": kind, "message": truncateErrorMessage(err)}
 }

@@ -75,3 +75,115 @@ func TestRepeatUntilMatchAndExhaustion(t *testing.T) {
 		})
 	}
 }
+
+func TestForEachContinueOnErrorIsolatesItemFailures(t *testing.T) {
+	suite := testsuite.WorkflowTestSuite{}
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterActivityWithOptions(func(_ context.Context, input model.HTTPActivityInput) (map[string]any, error) {
+		if input.Request.URL == "https://example.com/cat/3" {
+			return nil, temporal.NewNonRetryableApplicationError("category 3 failed", "CategoryFailure", nil)
+		}
+		return map[string]any{"status_code": 200, "body": map[string]any{"url": input.Request.URL}}, nil
+	}, activity.RegisterOptions{Name: "runloom.internal.http"})
+
+	items := []any{"1", "2", "3", "4", "5", "6", "7", "8", "9"}
+	d, err := definition.Normalize(model.Definition{
+		SchemaVersion: "1.0", ID: "wave", Name: "Wave",
+		Steps: []model.Step{{
+			ID: "fan", Type: "foreach", ContinueOnError: true,
+			ForEach: &model.ForEach{Items: "${input.items}", Concurrency: 9, Output: "${steps.call.output.body.url}"},
+			Branches: []model.Branch{{ID: "body", Steps: []model.Step{
+				{ID: "call", Type: "http", HTTP: &model.HTTPRequest{Method: "GET", URL: "https://example.com/cat/${loop.item}"}},
+			}}},
+		}},
+		Output: "${steps.fan.output}",
+	})
+	require.NoError(t, err)
+	env.ExecuteWorkflow(RunloomWorkflow, model.RunInput{Definition: d, Input: map[string]any{"items": items}})
+	require.NoError(t, env.GetWorkflowError())
+	var result model.RunResult
+	require.NoError(t, env.GetWorkflowResult(&result))
+	got := result.Output.([]any)
+	require.Len(t, got, 9)
+	for i := range items {
+		entry := got[i].(map[string]any)
+		if i == 2 {
+			require.Equal(t, "failed", entry["status"])
+			errObj := entry["error"].(map[string]any)
+			require.Equal(t, "CategoryFailure", errObj["type"])
+			require.Contains(t, errObj["message"], "category 3 failed")
+		} else {
+			require.Equal(t, "completed", entry["status"])
+			require.Equal(t, "https://example.com/cat/"+items[i].(string), entry["output"])
+		}
+	}
+}
+
+func TestParallelContinueOnErrorIsolatesBranchFailures(t *testing.T) {
+	suite := testsuite.WorkflowTestSuite{}
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterActivityWithOptions(func(_ context.Context, input model.HTTPActivityInput) (map[string]any, error) {
+		if input.Request.URL == "https://example.com/fail" {
+			return nil, temporal.NewNonRetryableApplicationError("boom", "BranchBoom", nil)
+		}
+		return map[string]any{"status_code": 200, "body": map[string]any{"ok": true}}, nil
+	}, activity.RegisterOptions{Name: "runloom.internal.http"})
+
+	d, err := definition.Normalize(model.Definition{
+		SchemaVersion: "1.0", ID: "par-wave", Name: "ParallelWave",
+		Steps: []model.Step{{
+			ID: "fan", Type: "parallel", ContinueOnError: true,
+			Branches: []model.Branch{
+				{ID: "good", Steps: []model.Step{{ID: "ok-call", Type: "http", HTTP: &model.HTTPRequest{Method: "GET", URL: "https://example.com/ok"}}}},
+				{ID: "bad", Steps: []model.Step{
+					{ID: "pre", Type: "wait", Seconds: 1},
+					{ID: "bad-call", Type: "http", HTTP: &model.HTTPRequest{Method: "GET", URL: "https://example.com/fail"}},
+				}},
+			},
+		}},
+		Output: map[string]any{"fan": "${steps.fan.output}", "ok": "${steps.ok-call.output.body.ok}", "pre": "${steps.pre.output.waited_seconds}"},
+	})
+	require.NoError(t, err)
+	env.ExecuteWorkflow(RunloomWorkflow, model.RunInput{Definition: d})
+	require.NoError(t, env.GetWorkflowError())
+	var result model.RunResult
+	require.NoError(t, env.GetWorkflowResult(&result))
+	out := result.Output.(map[string]any)
+	require.Equal(t, true, out["ok"])
+	require.Equal(t, float64(1), out["pre"])
+	fan := out["fan"].(map[string]any)
+	require.Equal(t, "completed", fan["good"].(map[string]any)["status"])
+	badBranch := fan["bad"].(map[string]any)
+	require.Equal(t, "failed", badBranch["status"])
+	require.Equal(t, "BranchBoom", badBranch["error"].(map[string]any)["type"])
+}
+
+func TestContinueOnErrorStillPropagatesRunCancellation(t *testing.T) {
+	for _, kind := range []string{"foreach", "parallel"} {
+		t.Run(kind, func(t *testing.T) {
+			suite := testsuite.WorkflowTestSuite{}
+			env := suite.NewTestWorkflowEnvironment()
+			env.RegisterDelayedCallback(env.CancelWorkflow, time.Second)
+			var step model.Step
+			if kind == "foreach" {
+				step = model.Step{
+					ID: "fan", Type: "foreach", ContinueOnError: true,
+					ForEach:  &model.ForEach{Items: []any{"a", "b"}, Concurrency: 2, Output: "${loop.item}"},
+					Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "delay", Type: "wait", Seconds: 60}}}},
+				}
+			} else {
+				step = model.Step{
+					ID: "fan", Type: "parallel", ContinueOnError: true,
+					Branches: []model.Branch{
+						{ID: "b1", Steps: []model.Step{{ID: "w1", Type: "wait", Seconds: 60}}},
+						{ID: "b2", Steps: []model.Step{{ID: "w2", Type: "wait", Seconds: 60}}},
+					},
+				}
+			}
+			d, err := definition.Normalize(model.Definition{SchemaVersion: "1.0", ID: "cancel-" + kind, Name: "Cancel", Steps: []model.Step{step}})
+			require.NoError(t, err)
+			env.ExecuteWorkflow(RunloomWorkflow, model.RunInput{Definition: d})
+			require.True(t, temporal.IsCanceledError(env.GetWorkflowError()))
+		})
+	}
+}

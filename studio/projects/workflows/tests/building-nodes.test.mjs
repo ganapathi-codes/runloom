@@ -78,3 +78,13 @@ test('failure path ends separately while repeat has a continuation', () => {
   assert.equal(repeat.branches[0].id, 'body');
   assert.ok(buildCanvas([repeat]).nodes.some(node => node.label === 'Continue when condition is met'));
 });
+
+test('DataEditor continue_on_error toggle omits false to keep workflow JSON clean', () => {
+  const {DataEditor} = loadTypeScript(new URL('components/data-editor/data-editor.component.ts', base), {modules: {'@angular/core': decorators, '@angular/common': {}, '@angular/forms': {}}});
+  const editor = new DataEditor();
+  editor.editable = true; editor.step = makeStep('foreach', emptyDefinition(), []);
+  editor.setContinueOnError(true);
+  assert.equal(editor.step.continue_on_error, true);
+  editor.setContinueOnError(false);
+  assert.equal('continue_on_error' in editor.step, false);
+});
