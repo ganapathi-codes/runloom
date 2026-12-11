@@ -98,7 +98,12 @@ export function studioSpec(workflow, schedule) {
             'Required on create. Blank or omitted on update preserves the encrypted password; never returned.',
         },
         tls: { type: 'boolean' },
-        root_ca_pem: { type: 'string', maxLength: 16384, description: 'Optional public PEM CA certificate for verified PostgreSQL or Supabase TLS. Omission on update preserves it for these providers. An empty string restores default trust, including the bundled database CA for hosted Supabase endpoints.' },
+        root_ca_pem: {
+          type: 'string',
+          maxLength: 16384,
+          description:
+            'Optional public PEM CA certificate for verified PostgreSQL or Supabase TLS. Omission on update preserves it for these providers. An empty string restores default trust, including the bundled database CA for hosted Supabase endpoints.',
+        },
         srv: { type: 'boolean' },
         auth_source: { type: 'string' },
         access: { enum: ['read', 'write', 'schema'] },
@@ -106,14 +111,30 @@ export function studioSpec(workflow, schedule) {
         updated_at: { type: 'string', readOnly: true },
       },
     },
-    SlackConnection: obj({
-      id: str(), name: {type: 'string', maxLength: 120}, provider: {const: 'slack'}, enabled: bool,
-      password: {type: 'string', writeOnly: true, description: 'Slack bot token. Required on create; omit on update to retain the encrypted token.'},
-      updated_at: {type: 'string', readOnly: true},
-      // The shared connection metadata envelope uses empty defaults for database-only fields.
-      host: {const: ''}, port: {const: 0}, database: {const: ''}, username: {const: ''}, tls: bool, access: {const: ''}
-    }, ['name', 'provider', 'enabled']),
-    TeamConnection: {oneOf: [ref('DatabaseConnection'), ref('SlackConnection')]},
+    SlackConnection: obj(
+      {
+        id: str(),
+        name: { type: 'string', maxLength: 120 },
+        provider: { const: 'slack' },
+        enabled: bool,
+        password: {
+          type: 'string',
+          writeOnly: true,
+          description:
+            'Slack bot token. Required on create; omit on update to retain the encrypted token.',
+        },
+        updated_at: { type: 'string', readOnly: true },
+        // The shared connection metadata envelope uses empty defaults for database-only fields.
+        host: { const: '' },
+        port: { const: 0 },
+        database: { const: '' },
+        username: { const: '' },
+        tls: bool,
+        access: { const: '' },
+      },
+      ['name', 'provider', 'enabled'],
+    ),
+    TeamConnection: { oneOf: [ref('DatabaseConnection'), ref('SlackConnection')] },
     DatabaseOperation: {
       type: 'object',
       additionalProperties: false,
@@ -461,28 +482,62 @@ export function studioSpec(workflow, schedule) {
       {
         name: { type: 'string', minLength: 1, maxLength: 120 },
         scopes: {
-          ...array(enumeration(['workflows:read', 'runs:start', 'runs:read', 'runs:cancel', 'runs:callback', 'mcp:access'])),
+          ...array(
+            enumeration([
+              'workflows:read',
+              'runs:start',
+              'runs:read',
+              'runs:cancel',
+              'runs:callback',
+              'mcp:access',
+            ]),
+          ),
           minItems: 1,
           maxItems: 6,
         },
         requests_per_minute: integer(1, 10000),
         max_concurrent_runs: integer(1, 100),
-        allow_draft_runs: { type: 'boolean', default: false, description: 'Allow saved main workflow drafts (version 0) within workflow access. Selected grants must explicitly include 0.' },
-        all_workflows: { type: 'boolean', default: false, description: 'Grant every current and future published main workflow version in the account team. Saving true replaces individual grants and their field restrictions.' },
+        allow_draft_runs: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Allow saved main workflow drafts (version 0) within workflow access. Selected grants must explicitly include 0.',
+        },
+        all_workflows: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Grant every current and future published main workflow version in the account team. Saving true replaces individual grants and their field restrictions.',
+        },
         grants: {
           ...array(
             obj(
               {
                 definition_id: str(),
                 versions: { ...array(integer(0)), minItems: 1, maxItems: 100 },
-                input_fields: { ...array(str()), deprecated: true, description: "Legacy input field restrictions. Omit both field lists on new grants for full redacted run data." },
-                output_fields: { ...array(str()), deprecated: true, description: "Legacy output field restrictions." },
-                full_run_data: { type: "boolean", readOnly: true, description: "New grants expose the full redacted run input and final output by default." },
+                input_fields: {
+                  ...array(str()),
+                  deprecated: true,
+                  description:
+                    'Legacy input field restrictions. Omit both field lists on new grants for full redacted run data.',
+                },
+                output_fields: {
+                  ...array(str()),
+                  deprecated: true,
+                  description: 'Legacy output field restrictions.',
+                },
+                full_run_data: {
+                  type: 'boolean',
+                  readOnly: true,
+                  description:
+                    'New grants expose the full redacted run input and final output by default.',
+                },
               },
               ['definition_id', 'versions'],
             ),
           ),
-          description: 'At least one explicit grant is required unless all_workflows or mcp:access is enabled. Send an empty array for all workflows.',
+          description:
+            'At least one explicit grant is required unless all_workflows or mcp:access is enabled. Send an empty array for all workflows.',
           maxItems: 100,
         },
       },
@@ -496,7 +551,12 @@ export function studioSpec(workflow, schedule) {
         status: str(),
         name: str(),
         scopes: array(str()),
-        allow_draft_runs: { type: 'boolean', default: false, description: 'Allow saved main workflow drafts (version 0) within workflow access. Selected grants must explicitly include 0.' },
+        allow_draft_runs: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Allow saved main workflow drafts (version 0) within workflow access. Selected grants must explicitly include 0.',
+        },
         all_workflows: { type: 'boolean', default: false },
         grants: array(object),
         requests_per_minute: integer(),
@@ -631,6 +691,7 @@ export function studioSpec(workflow, schedule) {
       code = 200,
       description = '',
       parameters = [],
+      headers,
       role,
       example: requestExample,
     } = {},
@@ -661,6 +722,7 @@ export function studioSpec(workflow, schedule) {
     responses[code] = {
       description: code === 201 ? 'Created' : code === 202 ? 'Accepted' : 'Success',
       content: json(result),
+      ...(headers ? { headers } : {}),
     };
     // Shared failures document gateway/validation/storage behavior; operation
     // descriptions call out special semantics rather than promising all codes.
@@ -762,16 +824,31 @@ export function studioSpec(workflow, schedule) {
       'Requires an existing team workflow draft. Runs one LLM node under that workflow project budget, run history and usage accounting. Real model cost; not retry-safe. Does not execute decision actions.',
   });
   add('get', '/environment', 'listEnvironment', 'Definitions', 'Read team workflow variables', {
-    parameters: [query('include_private_access', bool, 'Include saved private HTTPS hostname approvals for the Variables table.')],
+    parameters: [
+      query(
+        'include_private_access',
+        bool,
+        'Include saved private HTTPS hostname approvals for the Variables table.',
+      ),
+    ],
     result: object,
-    description: 'The default response is a map of variable values. With include_private_access=true the response contains $version (1), values, and private_http_hosts. The latter two fields are maps keyed by variable name.',
+    description:
+      'The default response is a map of variable values. With include_private_access=true the response contains $version (1), values, and private_http_hosts. The latter two fields are maps keyed by variable name.',
   });
-  add('put', '/environment/{name}/private-access', 'setVariablePrivateAccess', 'Definitions', 'Set private HTTPS access for a team URL variable', {
-    role: 'effective team admin',
-    body: obj({host: str(), enabled: bool}, ['host','enabled']),
-    result: obj({enabled: bool}),
-    description: 'The hostname must match the saved HTTPS URL. Team admins control approval for this variable directly in Studio. A stale hostname returns 409.',
-  });
+  add(
+    'put',
+    '/environment/{name}/private-access',
+    'setVariablePrivateAccess',
+    'Definitions',
+    'Set private HTTPS access for a team URL variable',
+    {
+      role: 'effective team admin',
+      body: obj({ host: str(), enabled: bool }, ['host', 'enabled']),
+      result: obj({ enabled: bool }),
+      description:
+        'The hostname must match the saved HTTPS URL. Team admins control approval for this variable directly in Studio. A stale hostname returns 409.',
+    },
+  );
   add(
     'put',
     '/environment/{name}',
@@ -858,7 +935,11 @@ export function studioSpec(workflow, schedule) {
       parameters: [
         edit,
         commit,
-        header('X-Runloom-Node-Renames', false, 'Optional JSON map of new step IDs to their previous saved IDs for one-to-one renames.'),
+        header(
+          'X-Runloom-Node-Renames',
+          false,
+          'Optional JSON map of new step IDs to their previous saved IDs for one-to-one renames.',
+        ),
         header(
           'X-Runloom-Project',
           false,
@@ -890,13 +971,34 @@ export function studioSpec(workflow, schedule) {
       ],
     },
   );
-  const nodeStamp = obj({ actor: str(), name: str(), at: str(), source: str(), origin: str() }, ['actor', 'at']);
-  add('get', '/definitions/{id}/node-attribution', 'nodeAttribution', 'Definitions',
-    'Read saved authorship for editable canvas nodes', {
-      parameters: [query('version', integer(0), 'Zero (default) selects the draft; a positive number selects that published version.')],
-      result: { type: 'object', additionalProperties: obj({ created: nodeStamp, updated: nodeStamp, first_seen: bool }, ['created']) },
-      description: 'Team-scoped authorship keyed by step ID, @trigger, or @handler:<id>. Legacy first_seen identifies the first recorded save. An empty creation timestamp indicates unavailable history.',
-    });
+  const nodeStamp = obj({ actor: str(), name: str(), at: str(), source: str(), origin: str() }, [
+    'actor',
+    'at',
+  ]);
+  add(
+    'get',
+    '/definitions/{id}/node-attribution',
+    'nodeAttribution',
+    'Definitions',
+    'Read saved authorship for editable canvas nodes',
+    {
+      parameters: [
+        query(
+          'version',
+          integer(0),
+          'Zero (default) selects the draft; a positive number selects that published version.',
+        ),
+      ],
+      result: {
+        type: 'object',
+        additionalProperties: obj({ created: nodeStamp, updated: nodeStamp, first_seen: bool }, [
+          'created',
+        ]),
+      },
+      description:
+        'Team-scoped authorship keyed by step ID, @trigger, or @handler:<id>. Legacy first_seen identifies the first recorded save. An empty creation timestamp indicates unavailable history.',
+    },
+  );
   add(
     'get',
     '/definitions/{id}/history',
@@ -937,10 +1039,20 @@ export function studioSpec(workflow, schedule) {
       description: 'Does not alter published versions.',
     },
   );
-  add('post', '/definitions/{id}/retire', 'retireWorkflow', 'Definitions', 'Retire a workflow from new execution', {
-    body: obj({ through_version: integer(0) }, ['through_version']), code: 204, parameters: [edit],
-    description: 'Pass the latest published version reviewed, or zero for a saved draft with no published versions. A changed version or conflicting edit returns 409. Retirement covers all versions, including later publications and draft tests. Existing runs keep their snapshots. Repeating the request reconciles schedule pauses.',
-  });
+  add(
+    'post',
+    '/definitions/{id}/retire',
+    'retireWorkflow',
+    'Definitions',
+    'Retire a workflow from new execution',
+    {
+      body: obj({ through_version: integer(0) }, ['through_version']),
+      code: 204,
+      parameters: [edit],
+      description:
+        'Pass the latest published version reviewed, or zero for a saved draft with no published versions. A changed version or conflicting edit returns 409. Retirement covers all versions, including later publications and draft tests. Existing runs keep their snapshots. Repeating the request reconciles schedule pauses.',
+    },
+  );
   add(
     'post',
     '/definitions/{id}/publish',
@@ -948,7 +1060,14 @@ export function studioSpec(workflow, schedule) {
     'Definitions',
     'Validate and publish immutable version',
     {
-      body: obj({ message: { type: 'string', maxLength: 500, description: 'Optional publish note, up to 500 UTF-8 bytes. A nonblank value takes precedence over the commit message header.' } }),
+      body: obj({
+        message: {
+          type: 'string',
+          maxLength: 500,
+          description:
+            'Optional publish note, up to 500 UTF-8 bytes. A nonblank value takes precedence over the commit message header.',
+        },
+      }),
       bodyRequired: false,
       result: ref('WorkflowDefinition'),
       parameters: [edit, commit],
@@ -1009,53 +1128,162 @@ export function studioSpec(workflow, schedule) {
     description:
       'JavaScript only. Maximum source 32 KiB, input JSON 256 KiB, total request 512 KiB. Real code execution; no workflow start. Capacity failures return 429 with Retry-After: 1.',
   });
-  const releasePackage = obj({
-    format: enumeration(['runloom.workflow-release/v1']),
-    source_team: str(),
-    root: ref('DraftWorkflowDefinition'),
-    children: { type: 'object', additionalProperties: ref('DraftWorkflowDefinition') },
-    requirements: array(str()),
-  }, ['format', 'source_team', 'root', 'children', 'requirements']);
-  add('get', '/definitions/{id}/release', 'exportWorkflowRelease', 'Definitions',
-    'Export a published workflow and its exact child versions', {
+  const releasePackage = obj(
+    {
+      format: enumeration(['runloom.workflow-release/v1']),
+      source_team: str(),
+      root: ref('DraftWorkflowDefinition'),
+      children: { type: 'object', additionalProperties: ref('DraftWorkflowDefinition') },
+      requirements: array(str()),
+    },
+    ['format', 'source_team', 'root', 'children', 'requirements'],
+  );
+  add(
+    'get',
+    '/definitions/{id}/release',
+    'exportWorkflowRelease',
+    'Definitions',
+    'Export a published workflow and its exact child versions',
+    {
       parameters: [{ ...query('version', integer(1)), required: true }],
       result: releasePackage,
-      description: 'Returns portable workflow JSON with configuration reference names. Secret values, database passwords, team variable values, schedules, and run history are excluded.',
-    });
+      description:
+        'Returns portable workflow JSON with configuration reference names. Secret values, database passwords, team variable values, schedules, and run history are excluded.',
+    },
+  );
   for (const action of ['preview', 'apply']) {
     const apply = action === 'apply';
-    add('post', '/transfers/' + action, action + 'WorkflowTransfer', 'Definitions',
-      apply ? 'Save a reviewed destination draft' : 'Compare a copy or release with the destination draft', {
+    add(
+      'post',
+      '/transfers/' + action,
+      action + 'WorkflowTransfer',
+      'Definitions',
+      apply
+        ? 'Save a reviewed destination draft'
+        : 'Compare a copy or release with the destination draft',
+      {
         role: 'team editor/admin to duplicate within one team, effective admin in both teams for cross-team copies, destination admin to import',
-        body: obj({
-          mode: enumeration(['duplicate', 'import']), destination_action: enumeration(['create', 'upgrade']), import_action: enumeration(['create', 'upgrade']), source_id: str(), version: integer(0),
-          team: str(), project: str(), id: str(), name: str(), release: releasePackage,
-          candidate: ref('DraftWorkflowDefinition'), expected: str(),
-        }, ['mode', 'source_id', 'version', 'team', 'project', 'name', ...(apply ? ['id', 'expected'] : [])]),
-        result: apply ? obj({id: str(), unchanged: bool}) : obj({
-          expected: str(), unchanged: bool, problems: array(str()), warnings: array(str()),
-          current: { anyOf: [ref('DraftWorkflowDefinition'), {type: 'null'}] }, proposed: ref('DraftWorkflowDefinition'),
-        }),
-        description: 'The header selects the source team for a duplicate or the destination team for an import. The body selects the destination project and team. Preview performs no writes. Apply repeats authorization and dependency checks under the destination edit reservation. A stale preview returns 409, a conflicting editor 423, and unresolved dependencies 422. For either transfer mode set destination_action to create or upgrade. Imports also accept import_action for compatibility. A create preview can omit id to generate one. Send proposed.id and expected from preview on apply. Upgrade requires an existing id in the selected project. A duplicate cannot target its source within the same team. When the action is omitted, preview requires id; duplicates create independent workflows and imports retain their legacy source-to-destination mapping. Nothing is published or executed.',
-      });
+        body: obj(
+          {
+            mode: enumeration(['duplicate', 'import']),
+            destination_action: enumeration(['create', 'upgrade']),
+            import_action: enumeration(['create', 'upgrade']),
+            source_id: str(),
+            version: integer(0),
+            team: str(),
+            project: str(),
+            id: str(),
+            name: str(),
+            release: releasePackage,
+            candidate: ref('DraftWorkflowDefinition'),
+            expected: str(),
+          },
+          [
+            'mode',
+            'source_id',
+            'version',
+            'team',
+            'project',
+            'name',
+            ...(apply ? ['id', 'expected'] : []),
+          ],
+        ),
+        result: apply
+          ? obj({ id: str(), unchanged: bool })
+          : obj({
+              expected: str(),
+              unchanged: bool,
+              problems: array(str()),
+              warnings: array(str()),
+              current: { anyOf: [ref('DraftWorkflowDefinition'), { type: 'null' }] },
+              proposed: ref('DraftWorkflowDefinition'),
+            }),
+        description:
+          'The header selects the source team for a duplicate or the destination team for an import. The body selects the destination project and team. Preview performs no writes. Apply repeats authorization and dependency checks under the destination edit reservation. A stale preview returns 409, a conflicting editor 423, and unresolved dependencies 422. For either transfer mode set destination_action to create or upgrade. Imports also accept import_action for compatibility. A create preview can omit id to generate one. Send proposed.id and expected from preview on apply. Upgrade requires an existing id in the selected project. A duplicate cannot target its source within the same team. When the action is omitted, preview requires id; duplicates create independent workflows and imports retain their legacy source-to-destination mapping. Nothing is published or executed.',
+      },
+    );
   }
-  const mcpConnection = obj({
-    id: str(), name: str(), team: str(), user: str(), client: str(), project: str(),
-    permissions: array(str()), expires: str(),
-  }, ['id', 'name', 'team', 'permissions', 'expires']);
+  const mcpConnection = obj(
+    {
+      id: str(),
+      name: str(),
+      team: str(),
+      user: str(),
+      client: str(),
+      project: str(),
+      permissions: array(str()),
+      expires: str(),
+    },
+    ['id', 'name', 'team', 'permissions', 'expires'],
+  );
   const mcpRole = 'team editor/admin';
-  add('get', '/mcp/access/status', 'getMcpAccess', 'MCP', 'Read personal access, connections and credential activity', {
-    role: mcpRole, result: obj({ enabled: { type: 'boolean' }, connections: array(mcpConnection), permissions: array(str()), events: array(object) }),
-  });
-  add('put', '/mcp/access/enabled', 'setMcpEnabled', 'MCP', 'Enable personal MCP or revoke all personal connections in this team', {
-    role: mcpRole, body: obj({ enabled: {type:'boolean'} }, ['enabled']),
-  });
-  add('post', '/mcp/access/connections', 'createMcpConnection', 'MCP', 'Create an expiring personal token or service-account connection', {
-    role: mcpRole, code: 201, body: obj({ name: str(), project: str(), client: str(), permissions: array(str()), days: integer(1,365) }, ['name','permissions','days']),
-    result: obj({ connection: mcpConnection, token: str() }), description: 'Only a team administrator can grant a service-account connection. A personal token is shown once.',
-  });
-  add('delete', '/mcp/access/connections/{id}', 'revokeMcpConnection', 'MCP', 'Revoke a connection and its tokens', {role: mcpRole,code:204});
-  add('get', '/mcp/activity', 'getMcpActivity', 'MCP', 'Read recent MCP tool activity for the current actor or administered team', {role: mcpRole,result: array(object)});
+  add(
+    'get',
+    '/mcp/access/status',
+    'getMcpAccess',
+    'MCP',
+    'Read personal access, connections and credential activity',
+    {
+      role: mcpRole,
+      result: obj({
+        enabled: { type: 'boolean' },
+        connections: array(mcpConnection),
+        permissions: array(str()),
+        events: array(object),
+      }),
+    },
+  );
+  add(
+    'put',
+    '/mcp/access/enabled',
+    'setMcpEnabled',
+    'MCP',
+    'Enable personal MCP or revoke all personal connections in this team',
+    {
+      role: mcpRole,
+      body: obj({ enabled: { type: 'boolean' } }, ['enabled']),
+    },
+  );
+  add(
+    'post',
+    '/mcp/access/connections',
+    'createMcpConnection',
+    'MCP',
+    'Create an expiring personal token or service-account connection',
+    {
+      role: mcpRole,
+      code: 201,
+      body: obj(
+        {
+          name: str(),
+          project: str(),
+          client: str(),
+          permissions: array(str()),
+          days: integer(1, 365),
+        },
+        ['name', 'permissions', 'days'],
+      ),
+      result: obj({ connection: mcpConnection, token: str() }),
+      description:
+        'Only a team administrator can grant a service-account connection. A personal token is shown once.',
+    },
+  );
+  add(
+    'delete',
+    '/mcp/access/connections/{id}',
+    'revokeMcpConnection',
+    'MCP',
+    'Revoke a connection and its tokens',
+    { role: mcpRole, code: 204 },
+  );
+  add(
+    'get',
+    '/mcp/activity',
+    'getMcpActivity',
+    'MCP',
+    'Read recent MCP tool activity for the current actor or administered team',
+    { role: mcpRole, result: array(object) },
+  );
   add('get', '/projects', 'listProjects', 'Projects', 'List authoring folders', {
     result: array(ref('Project')),
   });
@@ -1127,14 +1355,63 @@ export function studioSpec(workflow, schedule) {
     description:
       'Child starts are forbidden. Omitted version selects latest published. NOT retry-safe: inspect team runs after a lost response before starting again.',
   });
-  add('get', '/runs', 'listRuns', 'Runs', 'List recent team runs', {
+  const runFilters = [
+    query('search', str(), 'Case-insensitive text in run ID, workflow ID or tag values.'),
+    query('tag_key', str(), 'Exact tag to match; send with tag_value.'),
+    query('tag_value', str(), 'Exact value of tag_key.'),
+    query('definition_id', str(), 'Runs of this workflow.'),
+    query(
+      'status',
+      str(),
+      "Displayed status: the Temporal status, or a running run's own status (paused, waiting_signal…).",
+    ),
+    query('run_type', enumeration(['test', 'other']), 'Test runs, or every other run.'),
+    query('from', { type: 'string', format: 'date' }, 'Runs started on or after this UTC day.'),
+    query('to', { type: 'string', format: 'date' }, 'Runs started on or before this UTC day.'),
+  ];
+  add('get', '/runs', 'listRuns', 'Runs', 'List team runs, newest first', {
     result: array(ref('RunRecord')),
     parameters: [
       limit(50, 200),
+      ...runFilters,
+      query(
+        'cursor',
+        str(),
+        'X-Runloom-Next-Cursor from the previous page; continues with older runs.',
+      ),
+      query(
+        'offset',
+        integer(0, 1000000),
+        'Older paging; cannot be combined with cursor, status or run_type.',
+      ),
       query('include_usage', bool, 'Adds bounded usage summaries for up to 20 runs.'),
     ],
+    headers: {
+      'X-Runloom-Next-Cursor': {
+        description: 'Present while older matching runs may remain; send it as cursor.',
+        schema: str(),
+      },
+    },
     description:
-      'Persisted summaries, not a cursor-paginated list. Includes runs started by other authorized team callers.',
+      'Persisted summaries ordered by start time. Page with cursor: new runs never shift later pages. A page can hold fewer than limit runs with a cursor when the server stopped checking encrypted run state (5,000 runs per request); continue with the cursor. Includes runs started by other authorized team callers.',
+  });
+  add('get', '/run-counts', 'countRuns', 'Runs', 'Count team runs matching filters', {
+    result: obj(
+      {
+        total: integer(),
+        completed: integer(),
+        open: integer(),
+        failed: integer(),
+        capped: {
+          type: 'boolean',
+          description: 'Counts are lower bounds past 5,000 checked runs.',
+        },
+      },
+      ['total', 'completed', 'open', 'failed', 'capped'],
+    ),
+    parameters: runFilters,
+    description:
+      'Totals for every run matching the listRuns filters: completed, open (running, including paused and waiting) and failed (failed or timed out).',
   });
   add('get', '/runs/{id}', 'getRun', 'Runs', 'Read live execution and builder state', {
     result: ref('RunStatus'),
@@ -1153,7 +1430,8 @@ export function studioSpec(workflow, schedule) {
     },
   );
   add('get', '/runs/{id}/files.zip', 'downloadRunFiles', 'Runs', 'Download available run files', {
-    description: 'Team members can download current storage files recorded for this execution and run-scoped review uploads. A partial archive contains unavailable-files.json. Returns 404 for an empty run or 409 when every recorded file is unavailable.',
+    description:
+      'Team members can download current storage files recorded for this execution and run-scoped review uploads. A partial archive contains unavailable-files.json. Returns 404 for an empty run or 409 when every recorded file is unavailable.',
   });
   paths['/runs/{id}/files.zip'].get.responses['200'].content = {
     'application/zip': { schema: { type: 'string', format: 'binary' } },
@@ -1312,21 +1590,58 @@ export function studioSpec(workflow, schedule) {
     role: 'effective team admin, including organization owners and admins',
     body: ref('NameRequest'),
     result: obj({ saved: bool }),
-    description: 'Changes the display name and records the old and new names in the organization audit log. Repeating the same name succeeds without another event.',
+    description:
+      'Changes the display name and records the old and new names in the organization audit log. Repeating the same name succeeds without another event.',
   });
-  add('get', '/orgs/{org}/teams/{team}/review-groups', 'getTeamReviewGroups', 'Teams', 'List active review groups for workflow authoring', {
-    role: 'team editor or admin', result: array(str()),
-    description: 'Returns distinct group names in this team. Use them to assign reviewers or configure a deadline handoff.',
-  });
-  add('get', '/orgs/{org}/teams/{team}/member-candidates', 'getTeamMemberCandidates', 'Teams', 'List eligible organization member emails', {
-    role: 'effective team admin', result: obj({ emails: array(str()) }),
-  });
-  add('post', '/orgs/{org}/teams/{team}/members/bulk', 'addTeamMembers', 'Teams', 'Add existing organization members and queue invitations', {
-    role: 'effective team admin',
-    body: obj({ emails: {type: 'array', minItems: 1, maxItems: 100, items: {type: 'string', format: 'email'}}, role: {enum: ['viewer', 'editor', 'admin'], type: 'string'} }, ['emails','role']),
-    result: obj({ added: {type:'integer'} }),
-    description: 'The batch is atomic. Repeated addresses and existing or inherited members are skipped without changing roles or queuing another message.',
-  });
+  add(
+    'get',
+    '/orgs/{org}/teams/{team}/review-groups',
+    'getTeamReviewGroups',
+    'Teams',
+    'List active review groups for workflow authoring',
+    {
+      role: 'team editor or admin',
+      result: array(str()),
+      description:
+        'Returns distinct group names in this team. Use them to assign reviewers or configure a deadline handoff.',
+    },
+  );
+  add(
+    'get',
+    '/orgs/{org}/teams/{team}/member-candidates',
+    'getTeamMemberCandidates',
+    'Teams',
+    'List eligible organization member emails',
+    {
+      role: 'effective team admin',
+      result: obj({ emails: array(str()) }),
+    },
+  );
+  add(
+    'post',
+    '/orgs/{org}/teams/{team}/members/bulk',
+    'addTeamMembers',
+    'Teams',
+    'Add existing organization members and queue invitations',
+    {
+      role: 'effective team admin',
+      body: obj(
+        {
+          emails: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 100,
+            items: { type: 'string', format: 'email' },
+          },
+          role: { enum: ['viewer', 'editor', 'admin'], type: 'string' },
+        },
+        ['emails', 'role'],
+      ),
+      result: obj({ added: { type: 'integer' } }),
+      description:
+        'The batch is atomic. Repeated addresses and existing or inherited members are skipped without changing roles or queuing another message.',
+    },
+  );
   for (const team of [false, true]) {
     const base = team ? '/orgs/{org}/teams/{team}/members' : '/orgs/{org}/members';
     const kind = team ? 'Team' : 'Organization',
@@ -1380,8 +1695,19 @@ export function studioSpec(workflow, schedule) {
     'List account metadata without secrets',
     {
       role: 'effective team admin',
-      parameters: [query('include_usage', bool, 'Return items and team credential usage. Fully revoked accounts are excluded from the used count.')],
-      result: { oneOf: [array(ref('ServiceAccount')), obj({ items: array(ref('ServiceAccount')), usage: credentialUsage }, ['items', 'usage'])] },
+      parameters: [
+        query(
+          'include_usage',
+          bool,
+          'Return items and team credential usage. Fully revoked accounts are excluded from the used count.',
+        ),
+      ],
+      result: {
+        oneOf: [
+          array(ref('ServiceAccount')),
+          obj({ items: array(ref('ServiceAccount')), usage: credentialUsage }, ['items', 'usage']),
+        ],
+      },
     },
   );
   add(
@@ -1434,7 +1760,11 @@ export function studioSpec(workflow, schedule) {
   const secrets = '/orgs/{org}/teams/{team}/secrets';
   add('get', secrets, 'listSecrets', 'Secrets', 'List metadata, never values', {
     role: 'team viewer/editor/admin',
-    result: obj({ configured: bool, items: array(obj({ name: str(), updated_at: date })), usage: credentialUsage }),
+    result: obj({
+      configured: bool,
+      items: array(obj({ name: str(), updated_at: date })),
+      usage: credentialUsage,
+    }),
   });
   add(
     'put',
@@ -1496,26 +1826,104 @@ export function studioSpec(workflow, schedule) {
     },
   );
   const storage = '/orgs/{org}/teams/{team}/storage-connections';
-  const location = obj({
-    id: str(), name: { type: 'string', maxLength: 120 }, provider: { enum: ['s3', 'azure', 'gcs', 'nfs'] }, container: str(),
-    prefix: str("Storage base path. An empty value or / selects the storage root. File nodes run underneath the execution ID directory."), region: str(), account: str(), auth_mode: {enum: ['secret', 'workload_identity'], description: 'Cloud authentication. Defaults to team secret. Workload identity requires an operator grant for the team and location.'}, secret: str('Team credential secret name for secret authentication only'),
-    writable: { type: 'boolean', default: false },
-  }, ['provider', 'container']);
-  const managedLocation = obj({team_id: str('Empty for the instance default; otherwise the target team ID'), default: bool, disabled: bool, existing_files: bool, platform_managed: bool, connection: location}, ['team_id','connection']);
-  add('get','/platform-storage','listPlatformStorage','Connections','List platform-managed cloud storage locations and destination teams',{role:'platform admin',result:obj({items:array(managedLocation),teams:array(obj({id:str(),label:str()}))})});
-  add('put','/platform-storage/{connection}','savePlatformStorage','Connections','Configure a team or instance workflow storage location',{role:'platform admin',body:managedLocation,result:obj({ok:bool})});
+  const location = obj(
+    {
+      id: str(),
+      name: { type: 'string', maxLength: 120 },
+      provider: { enum: ['s3', 'azure', 'gcs', 'nfs'] },
+      container: str(),
+      prefix: str(
+        'Storage base path. An empty value or / selects the storage root. File nodes run underneath the execution ID directory.',
+      ),
+      region: str(),
+      account: str(),
+      auth_mode: {
+        enum: ['secret', 'workload_identity'],
+        description:
+          'Cloud authentication. Defaults to team secret. Workload identity requires an operator grant for the team and location.',
+      },
+      secret: str('Team credential secret name for secret authentication only'),
+      writable: { type: 'boolean', default: false },
+    },
+    ['provider', 'container'],
+  );
+  const managedLocation = obj(
+    {
+      team_id: str('Empty for the instance default; otherwise the target team ID'),
+      default: bool,
+      disabled: bool,
+      existing_files: bool,
+      platform_managed: bool,
+      connection: location,
+    },
+    ['team_id', 'connection'],
+  );
+  add(
+    'get',
+    '/platform-storage',
+    'listPlatformStorage',
+    'Connections',
+    'List platform-managed cloud storage locations and destination teams',
+    {
+      role: 'platform admin',
+      result: obj({
+        items: array(managedLocation),
+        teams: array(obj({ id: str(), label: str() })),
+      }),
+    },
+  );
+  add(
+    'put',
+    '/platform-storage/{connection}',
+    'savePlatformStorage',
+    'Connections',
+    'Configure a team or instance workflow storage location',
+    { role: 'platform admin', body: managedLocation, result: obj({ ok: bool }) },
+  );
   add('get', storage, 'listStorageConnections', 'Connections', 'List team storage connections', {
-    result: obj({ items: array({...location,properties:{...location.properties,platform_managed:bool,existing_files:bool}}), default_id:str(), usage: credentialUsage }),
+    result: obj({
+      items: array({
+        ...location,
+        properties: { ...location.properties, platform_managed: bool, existing_files: bool },
+      }),
+      default_id: str(),
+      usage: credentialUsage,
+    }),
   });
-  add('put', storage + '/{connection}', 'saveStorageConnection', 'Connections', 'Save storage connection settings', {
-    role: 'team admin', body: location, result: obj({ ok: { type: 'boolean' } }),
-  });
-  add('post', storage + '/{connection}/test', 'testStorageConnection', 'Connections', 'Test listing the saved storage base path', {
-    role: 'team admin', result: obj({ ok: bool }),
-  });
-  add('delete', storage + '/{connection}', 'deleteStorageConnection', 'Connections', 'Delete an unused storage connection', {
-    role: 'team admin', result: obj({ ok: { type: 'boolean' } }),
-  });
+  add(
+    'put',
+    storage + '/{connection}',
+    'saveStorageConnection',
+    'Connections',
+    'Save storage connection settings',
+    {
+      role: 'team admin',
+      body: location,
+      result: obj({ ok: { type: 'boolean' } }),
+    },
+  );
+  add(
+    'post',
+    storage + '/{connection}/test',
+    'testStorageConnection',
+    'Connections',
+    'Test listing the saved storage base path',
+    {
+      role: 'team admin',
+      result: obj({ ok: bool }),
+    },
+  );
+  add(
+    'delete',
+    storage + '/{connection}',
+    'deleteStorageConnection',
+    'Connections',
+    'Delete an unused storage connection',
+    {
+      role: 'team admin',
+      result: obj({ ok: { type: 'boolean' } }),
+    },
+  );
   const budgets = '/orgs/{org}/teams/{team}/llm-budget-policies';
   add('get', budgets, 'getBudgetPolicies', 'Budgets', 'Read policies and monthly project spend', {
     role: 'team viewer/editor/admin',
@@ -1572,7 +1980,10 @@ export function studioSpec(workflow, schedule) {
                 type: 'object',
                 properties: {
                   configured: { type: 'boolean' },
-                  usage: obj({ databases: credentialUsage, slack: credentialUsage }, ['databases', 'slack']),
+                  usage: obj({ databases: credentialUsage, slack: credentialUsage }, [
+                    'databases',
+                    'slack',
+                  ]),
                   items: {
                     type: 'array',
                     items: ref('TeamConnection'),

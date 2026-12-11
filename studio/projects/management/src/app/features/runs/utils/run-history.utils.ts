@@ -24,6 +24,11 @@ export function runTags(run: RunRecord) {
   });
 }
 
+// Status filter values: Temporal statuses and a running run's own status (server: store.RunStatus).
+export const runStatuses = [
+  'running', 'paused', 'queued', 'waiting_signal', 'waiting_callback', 'listening',
+  'completed', 'failed', 'timedout', 'canceled', 'terminated', 'continuedasnew',
+];
 export function runStatus(run: RunRecord): string {
   // Closed Temporal status wins over an older builder snapshot.
   return run.temporal_status === 'running' ? run.state?.status || 'running' : run.temporal_status;
@@ -40,3 +45,4 @@ export function duration(run: RunRecord): number {
   const value = Date.parse(run.completed_at) - Date.parse(run.created_at);
   return Number.isFinite(value) ? Math.max(0, value) : -1;
 }
+

@@ -16,6 +16,7 @@ import (
 	"github.com/itsneel/runloom/workflows/internal/definition"
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/itsneel/runloom/workflows/internal/store"
+	"github.com/itsneel/runloom/workflows/internal/strictjson"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 )
@@ -120,6 +121,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/studio/runs", s.startRun)
 	s.mux.HandleFunc("POST /api/v1/studio/definitions/{id}/test", s.testWorkflow)
 	s.mux.HandleFunc("GET /api/v1/studio/runs", s.listRuns)
+	s.mux.HandleFunc("GET /api/v1/studio/run-counts", s.countRuns)
 	s.mux.HandleFunc("GET /api/v1/studio/audit", s.listAudit)
 	s.mux.HandleFunc("GET /api/v1/studio/runs/{id}", s.getRun)
 	s.mux.HandleFunc("GET /api/v1/studio/runs/{id}/files.zip", s.downloadRunFiles)
@@ -394,30 +396,54 @@ func (s *Server) restoreDefinitionCommit(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, value)
 }
 
+// runFilter reads the run search and Run history filters shared by listRuns and countRuns.
+func runFilter(r *http.Request) (store.RunFilter, error) {
+	q := r.URL.Query()
+	filter := store.RunFilter{
+		Search: strings.TrimSpace(q.Get("search")), TagKey: q.Get("tag_key"), TagValue: q.Get("tag_value"),
+		DefinitionID: q.Get("definition_id"), Status: q.Get("status"), RunType: q.Get("run_type"), From: q.Get("from"), To: q.Get("to"),
+	}
+	if raw := q.Get("offset"); raw != "" {
+		offset, err := strconv.Atoi(raw)
+		if err != nil {
+			return filter, errors.New("offset must be an integer")
+		}
+		filter.Offset = offset
+	}
+	if raw := q.Get("cursor"); raw != "" {
+		cursor, err := store.DecodeRunCursor(raw)
+		if err != nil {
+			return filter, err
+		}
+		filter.Cursor = cursor
+	}
+	return filter, nil
+}
+
 func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	limit, ok := parseLimit(w, r, 50, 200)
 	if !ok {
 		return
 	}
-	filter := store.RunFilter{Limit: limit, Search: strings.TrimSpace(r.URL.Query().Get("search")), TagKey: r.URL.Query().Get("tag_key"), TagValue: r.URL.Query().Get("tag_value")}
-	if raw := r.URL.Query().Get("offset"); raw != "" {
-		offset, err := strconv.Atoi(raw)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, errors.New("offset must be an integer"))
-			return
-		}
-		filter.Offset = offset
+	filter, err := runFilter(r)
+	if err == nil {
+		filter.Limit = limit
+		err = filter.Validate()
 	}
-	if err := filter.Validate(); err != nil {
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	values, err := s.modules.Runs.SearchRuns(ctx, filter)
+	page, err := s.modules.Runs.SearchRunPage(ctx, filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
+	}
+	values := page.Runs
+	if page.Next != nil {
+		w.Header().Set("X-Runloom-Next-Cursor", page.Next.Encode())
 	}
 	if r.URL.Query().Get("include_usage") == "true" {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -432,6 +458,30 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, values)
+}
+
+// countRuns totals every run matching the same filters as listRuns, for Run history.
+func (s *Server) countRuns(w http.ResponseWriter, r *http.Request) {
+	filter, err := runFilter(r)
+	if err == nil && (filter.Offset > 0 || filter.Cursor != nil) {
+		err = errors.New("run counts take filters only, not offset or cursor")
+	}
+	if err == nil {
+		filter.Limit = 1
+		err = filter.Validate()
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	counts, err := s.modules.Runs.CountRuns(ctx, filter)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, counts)
 }
 
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
@@ -933,8 +983,23 @@ func (s *Server) audit(value store.AuditEvent) {
 
 func decodeDefinition(w http.ResponseWriter, r *http.Request) (model.Definition, error) {
 	var value model.Definition
-	err := decodeJSON(w, r, &value)
+	err := decodeStrictJSON(w, r, &value)
 	return value, err
+}
+
+// decodeStrictJSON reads a body that carries a workflow definition as the schema
+// reads it: property names are exact and no object repeats a key, at every level.
+// Otherwise a key such as SECRET_HEADERS or a second allowed_secrets could change
+// what is saved or run.
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, definition.MaxDefinitionBytes))
+	if err == nil {
+		err = strictjson.Decode(data, target)
+	}
+	if err != nil && !errors.Is(err, strictjson.ErrTrailingData) {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	return err
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {

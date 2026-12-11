@@ -10,6 +10,16 @@ export class DashboardApi {
       this.http.get<T>('/api/v1/studio/' + path, { headers: { 'X-Runloom-Team': team } }),
     );
   }
+  // One page of a cursor-paged list: the body and the server's cursor for the next page, if any.
+  async page<T>(team: string, path: string): Promise<{ body: T; next: string }> {
+    const response = await firstValueFrom(
+      this.http.get<T>('/api/v1/studio/' + path, {
+        headers: { 'X-Runloom-Team': team },
+        observe: 'response',
+      }),
+    );
+    return { body: response.body as T, next: response.headers.get('X-Runloom-Next-Cursor') ?? '' };
+  }
   download(team: string, path: string): Promise<Blob> {
     return firstValueFrom(this.http.get('/api/v1/studio/' + path, {
       headers: { 'X-Runloom-Team': team }, responseType: 'blob',

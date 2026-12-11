@@ -10,8 +10,11 @@ const page=await browser.newPage({viewport:{width:1600,height:1050}});
 page.setDefaultTimeout(15000);
 let token='admin';const errors=[];page.on('pageerror',e=>errors.push(e.message));
 const call=(path,body,team=fixture.team,credential=token)=>fetch(backend+'/api/v1/studio/'+path,{method:body===undefined?'GET':'POST',headers:{authorization:'Bearer '+credential,'X-Runloom-Team':team,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+// Set runsHook to delay or fail the next request for a later page (it carries a cursor); it can return a response to send instead.
+let runsHook=null;
 await page.route('**/api/**',async route=>{
  const url=new URL(route.request().url());
+ if(runsHook&&url.pathname.endsWith('/runs')&&url.searchParams.has('cursor')){const replacement=await runsHook();if(replacement)return route.fulfill(replacement);}
  if(url.pathname.endsWith('/auth/config'))return route.fulfill({status:503,json:{}});
  if(url.pathname.endsWith('/health'))return route.fulfill({json:{temporal:true,database:true}});
  const response=await route.fetch({url:backend+url.pathname+url.search,headers:{...route.request().headers(),authorization:'Bearer '+token}});
@@ -26,8 +29,6 @@ try {
  await page.waitForFunction(()=>window.ng?.getComponent(document.querySelector('app-root'))?.auth.ready());
  await page.evaluate(({team,org,other_team})=>{const shell=window.ng.getComponent(document.querySelector('app-root')),auth=shell.auth;shell.error='';auth.bearer=async()=>'synthetic';auth.profile.set({user:{id:'admin',email:'admin@example.test',name:'Tester'},organizations:[{id:org,name:'Runloom test',role:'owner',teams:[{id:team,name:'Product',role:'admin'},{id:other_team,name:'Other team',role:'admin'}]}]});auth.organizationId.set(org);auth.teamId.set(team);auth.signedIn.set(true);},fixture);
  await page.locator('runloom-studio').waitFor();await page.waitForTimeout(500);
- assert.equal(await page.getByRole('button',{name:'Run history',exact:true}).count(),0,'History should not clutter workflow navigation');
- await page.getByRole('button',{name:'Management',exact:true}).click();
  await page.getByRole('button',{name:'Prompt library',exact:true}).click();
  await library.getByRole('button',{name:'New prompt',exact:true}).click();
  await library.getByRole('textbox',{name:'Prompt ID',exact:true}).fill('greeting');
@@ -67,19 +68,59 @@ try {
  await library.getByRole('searchbox',{name:'Search prompts',exact:true}).fill('');
  await page.getByRole('button',{name:'Run history',exact:true}).click();
  await runs.locator('tbody tr').first().waitFor();
- assert.equal(await runs.locator('tbody tr').count(),20);
- await runs.getByRole('button',{name:'Next runs',exact:true}).click();await page.waitForFunction(()=>document.querySelectorAll('runloom-run-history tbody tr').length===12);
- await runs.getByRole('combobox',{name:'Status',exact:true}).selectOption('failed');await page.waitForFunction(()=>document.querySelectorAll('runloom-run-history tbody tr').length===11);
- await runs.getByRole('button',{name:'Clear filters',exact:true}).click();
+ const next=runs.getByRole('button',{name:'Next runs',exact:true});
+ const pageRows=async n=>{await runs.locator('.pagination span').filter({hasText:`Page ${n} of`}).waitFor();await page.waitForFunction(()=>!window.ng.getComponent(document.querySelector('runloom-run-history')).busy);return runs.locator('small.run-id').allTextContents();};
+ // 32 seeded runs, 10 per page from the server: pages of 10, 10, 10 and 2.
+ for(const [n,size] of [[1,10],[2,10],[3,10],[4,2]]){if(n>1)await next.click();assert.equal((await pageRows(n)).length,size);}
+ assert(await next.isDisabled());
+ // Filters run on the server over every stored run: the 11 failed runs are a page of 10, then 1,
+ // with totals for all of them, and Previous shows page 1 unchanged.
+ const status=runs.getByRole('combobox',{name:'Status',exact:true});
+ await status.selectOption('failed');const firstFailed=await pageRows(1);assert.equal(firstFailed.length,10);
+ await runs.locator('.pagination span').filter({hasText:'Page 1 of 2'}).waitFor();
+ await runs.getByText('11 matching runs',{exact:false}).waitFor();
+ await next.click();const olderFailed=await pageRows(2);assert.equal(olderFailed.length,1);assert(await next.isDisabled());
+ assert.equal(new Set([...firstFailed,...olderFailed]).size,11);
+ await runs.getByRole('button',{name:'Previous runs',exact:true}).click();assert.deepEqual(await pageRows(1),firstFailed);
+ // Workflow and run type filters are server-side too: 8 runs of workflow-1, 16 test runs.
+ await runs.getByRole('button',{name:'Clear filters',exact:true}).click();await pageRows(1);
+ await runs.getByRole('combobox',{name:'Workflow',exact:true}).selectOption('workflow-1');assert.equal((await pageRows(1)).length,8);
+ assert(await next.isDisabled());
+ await runs.getByRole('button',{name:'Clear filters',exact:true}).click();await pageRows(1);
+ await runs.getByRole('combobox',{name:'Run type',exact:true}).selectOption('test');assert.equal((await pageRows(1)).length,10);
+ await next.click();assert.equal((await pageRows(2)).length,6);
+ await runs.getByRole('button',{name:'Clear filters',exact:true}).click();assert.equal((await pageRows(1)).length,10);
+ // Sorting orders each page; pages stay newest first and never repeat a run.
+ await runs.getByRole('button',{name:'Sort by started'}).click();await runs.locator('th[aria-sort="ascending"]').filter({hasText:'Started'}).waitFor();
+ const seen=[];for(let n=1;;n++){const ids=await pageRows(n);assert.deepEqual(ids,[...ids].sort());seen.push(...ids);if(await next.isDisabled())break;await next.click();}
+ assert.equal(seen.length,32);assert.equal(new Set(seen).size,32);
+ await runs.getByRole('button',{name:'Sort by started'}).click();await runs.locator('th[aria-sort="descending"]').filter({hasText:'Started'}).waitFor();
+ // A failed page load keeps the page shown, says so beside the buttons, and the next click retries.
+ await runs.getByRole('button',{name:'Clear filters',exact:true}).click();await pageRows(1);
+ await status.selectOption('failed');assert.deepEqual(await pageRows(1),firstFailed);
+ runsHook=()=>{runsHook=null;return {status:503,json:{detail:'Run history is temporarily unavailable.'}};};
+ const pageStatus=runs.locator('.pagination [role="status"]');
+ await next.click();await runs.getByText('Run history is temporarily unavailable.').waitFor();assert.deepEqual(await pageRows(1),firstFailed);
+ await pageStatus.filter({hasText:'Couldn’t load this page. Select Next runs or Previous runs to try again.'}).waitFor();
+ assert(!(await next.isDisabled()));await next.click();assert.deepEqual(await pageRows(2),olderFailed);
+ // Changing a filter while a page is still loading shows the new page 1, not the late response.
+ await runs.getByRole('button',{name:'Previous runs',exact:true}).click();await pageRows(1);
+ let release;const held=new Promise(arrived=>{runsHook=()=>{runsHook=null;arrived();return new Promise(resolve=>release=resolve);};});
+ await next.click();await held;
+ await pageStatus.filter({hasText:'Loading runs…'}).waitFor();
+ assert(await runs.getByRole('button',{name:'Refresh runs',exact:true}).isDisabled(),'Refresh keeps its label while a page loads');
+ await status.selectOption('');release();assert.equal((await pageRows(1)).length,10);
+ await runs.locator('.pagination span').filter({hasText:'Page 1 of 4'}).waitFor();
+ await runs.getByRole('button',{name:'Clear filters',exact:true}).click();await pageRows(1);
  await runs.getByRole('button',{name:'Sort by duration'}).click();await runs.locator('th[aria-sort="descending"]').filter({hasText:'Duration'}).waitFor();
  await runs.getByRole('button',{name:/^Open run /}).first().click();
- await runs.getByRole('region',{name:'Run details'}).locator('pre').filter({hasText:'Test customer'}).waitFor();
+ await runs.getByRole('dialog',{name:'Run details'}).locator('pre').filter({hasText:'Test customer'}).waitFor();
  await runs.getByText('workflow.completed',{exact:true}).waitFor();
  assert.equal((await call('runs/dashboard-run-31/history',undefined,fixture.other_team)).status,404);
  for(const theme of ['light','dark']){await page.evaluate(theme=>document.documentElement.setAttribute('data-theme',theme),theme);await page.waitForTimeout(300);if(process.env.RUNLOOM_SCREENSHOT_PREFIX)await page.screenshot({path:`${process.env.RUNLOOM_SCREENSHOT_PREFIX}-runs-${theme}.png`,fullPage:true});}
  await shell(`c.selectTeam('${fixture.other_team}')`);
  await runs.getByText('No workflow runs yet. Test a workflow from the builder to get started.',{exact:true}).waitFor();
- assert.equal(await runs.getByRole('region',{name:'Run details'}).count(),0);
+ assert.equal(await runs.getByRole('dialog',{name:'Run details'}).count(),0);
  await shell(`c.selectTeam('${fixture.team}')`);
  await page.getByRole('button',{name:'Prompt library',exact:true}).click();
  await library.getByRole('button',{name:'Open prompt Concurrent update',exact:true}).click();

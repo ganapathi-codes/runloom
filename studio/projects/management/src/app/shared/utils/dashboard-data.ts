@@ -1,10 +1,3 @@
-export function withinDates(timestamp: string, from: string, to: string): boolean {
-  const value = Date.parse(timestamp);
-  return (
-    (!from || value >= Date.parse(from + 'T00:00:00Z')) &&
-    (!to || value < Date.parse(to + 'T00:00:00Z') + 86400000)
-  );
-}
 export function sorted<T>(items: T[], key: (item: T) => string | number, ascending: boolean): T[] {
   return [...items].sort((a, b) => {
     const x = key(a),

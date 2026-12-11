@@ -93,7 +93,7 @@
   },
   "docs/temporal-organizations.md": {
     "destination": "content/imported/temporal-organizations.md",
-    "sha256": "da62b147eb90e16af205f8c028cba32657c83ace123076333b8082565fb0a96e"
+    "sha256": "5463e4bdee160c9729d52907d13fefff6efc18e9ca17759a89fd6d3e322d6065"
   },
   "docs/observability.md": {
     "destination": "content/imported/observability.md",
@@ -201,7 +201,7 @@
   },
   "server/workflows/internal/api/studio.openapi.json": {
     "destination": "content/contracts/studio.json",
-    "sha256": "569f282497946157933e96e1f7c8ffb670c32ca37c6e1f27248d1e08845ac965"
+    "sha256": "9f3b432fc8120c7b4d451334d007fbb9bf5176cea4671206462745aaf1a6ae60"
   },
   "server/workflows/internal/api/consumer.openapi.json": {
     "destination": "content/contracts/consumer.json",
@@ -233,7 +233,7 @@
   },
   "server/workflows/internal/api/server.go": {
     "destination": "content/sources/server/workflows/internal/api/server.go",
-    "sha256": "385259c576c3ecda8e15025b61b8208f1152ff055a791348aeaa12917a1593ca"
+    "sha256": "73eb55753f069f8d273030d799069d48ede7c64398893dcd78cbf38c0b9f0f5e"
   },
   "server/workflows/internal/api/gateway_test.go": {
     "destination": "content/sources/server/workflows/internal/api/gateway_test.go",

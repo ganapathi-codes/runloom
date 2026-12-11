@@ -63,6 +63,8 @@ type Runs interface {
 	GetRun(string) (RunRecord, error)
 	ListRuns(int) ([]RunRecord, error)
 	SearchRuns(context.Context, RunFilter) ([]RunRecord, error)
+	SearchRunPage(context.Context, RunFilter) (RunPage, error)
+	CountRuns(context.Context, RunFilter) (RunCounts, error)
 	PendingRuns(context.Context, string, int) ([]RunRecord, error)
 }
 

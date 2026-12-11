@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sorted, withinDates } from '../src/app/shared/utils/dashboard-data.ts';
+import { sorted } from '../src/app/shared/utils/dashboard-data.ts';
 import {
   runStatus,
   isTest,
@@ -48,12 +48,11 @@ test('sorting preserves input and handles numbers and natural names', () => {
   assert.equal(sorted(rows, (r) => r.n, false)[0].n, 10);
   assert.equal(rows[0].n, 10);
 });
-test('duration and inclusive UTC dates avoid guessing live completion', () => {
+test('duration avoids guessing live completion', () => {
   assert.equal(duration({ created_at: '2026-10-01T00:00:00Z' }), -1);
   assert.equal(
     duration({ created_at: '2026-10-01T00:00:00Z', completed_at: '2026-10-01T00:00:01Z' }),
     1000,
   );
-  assert(withinDates('2026-10-01T23:59:59.999Z', '2026-10-01', '2026-10-01'));
-  assert(!withinDates('2026-10-02T00:00:00Z', '2026-10-01', '2026-10-01'));
 });
+

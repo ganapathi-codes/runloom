@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +102,150 @@ func TestRunTagSearch(t *testing.T) {
 				_, err := b.SearchRuns(ctx, f)
 				require.Error(t, err)
 			}
+		})
+	}
+}
+
+// Run history filters: every store must return exactly the runs a brute-force check finds, in
+// newest-first order, across cursor pages, with run state encrypted at rest.
+func TestRunHistoryFilters(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	require.NoError(t, os.WriteFile(key, []byte(strings.Repeat("k", 32)), 0600))
+	t.Setenv("RUNLOOM_SECRETS_KEY_FILE", key)
+	type spec struct {
+		id, definition, temporal, sub, trigger string
+		metadata                               *model.ExecutionMetadata
+		stateTest                              bool
+		created                                time.Time
+	}
+	temporals := []string{"completed", "failed", "running", "timedout", "running", "canceled"}
+	subs := []string{"paused", "waiting_signal", "running", ""}
+	specs := []spec{}
+	for i := 0; i < 60; i++ {
+		s := spec{
+			id: fmt.Sprintf("run-%02d", i), definition: []string{"intake", "payoff", "lien"}[i%3], temporal: temporals[i%6],
+			trigger: "manual", created: time.Date(2026, 10, 1+i/20, 9, i/2, 0, 0, time.UTC),
+		}
+		if s.temporal == "running" {
+			s.sub = subs[(i/6)%4]
+		}
+		if i%7 == 0 {
+			s.trigger = "draft_test"
+		}
+		if i%5 == 0 {
+			s.stateTest = i%10 == 0 // legacy run: no metadata, test flag only in its encrypted state
+		} else {
+			s.metadata = &model.ExecutionMetadata{DefinitionID: s.definition, Source: "manual", IsTest: i%4 == 1}
+		}
+		specs = append(specs, s)
+	}
+	displayed := func(s spec) string {
+		if s.temporal == "running" && s.sub != "" {
+			return s.sub
+		}
+		return s.temporal
+	}
+	isTest := func(s spec) bool {
+		return s.metadata != nil && s.metadata.IsTest || s.trigger == "draft_test" || s.stateTest
+	}
+	filters := []RunFilter{
+		{}, {DefinitionID: "payoff"}, {Status: "paused"}, {Status: "running"}, {Status: "completed"}, {Status: "waiting_signal", DefinitionID: "lien"},
+		{RunType: "test"}, {RunType: "other"}, {From: "2026-10-02"}, {To: "2026-10-01"}, {From: "2026-10-02", To: "2026-10-02", RunType: "other"},
+		{Status: "failed", RunType: "test"}, {Search: "payoff", Status: "paused"}, {TagKey: "source", TagValue: "manual", RunType: "test"}, {Status: "nothing"},
+	}
+	expected := func(f RunFilter) []spec {
+		out := []spec{}
+		for _, s := range specs {
+			day := s.created.Format(time.DateOnly)
+			if f.DefinitionID != "" && s.definition != f.DefinitionID || f.Status != "" && displayed(s) != f.Status ||
+				f.RunType != "" && isTest(s) != (f.RunType == "test") || f.From != "" && day < f.From || f.To != "" && day > f.To ||
+				f.Search != "" && !strings.Contains(s.id+s.definition, f.Search) && (s.metadata == nil || s.metadata.DefinitionID != f.Search) ||
+				f.TagKey != "" && s.metadata == nil {
+				continue
+			}
+			out = append(out, s)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].created.Equal(out[j].created) {
+				return out[i].id > out[j].id
+			}
+			return out[i].created.After(out[j].created)
+		})
+		return out
+	}
+	for _, driver := range []string{"file", "postgres", "mongodb"} {
+		t.Run(driver, func(t *testing.T) {
+			ctx := context.Background()
+			var b Backend
+			var err error
+			switch driver {
+			case "file":
+				b, err = New(t.TempDir())
+			case "postgres":
+				url := os.Getenv("RUNLOOM_TEST_POSTGRES_URL")
+				if url == "" {
+					t.Skip("opt-in PostgreSQL")
+				}
+				b, err = NewPostgresTeam(ctx, url, "history_"+uuid.NewString()[:8])
+			case "mongodb":
+				url := os.Getenv("RUNLOOM_TEST_MONGODB_URL")
+				if url == "" {
+					t.Skip("opt-in MongoDB")
+				}
+				b, err = NewMongoTeam(ctx, url, "runloom_history_tests", uuid.NewString()+"_")
+			}
+			require.NoError(t, err)
+			defer b.Close(ctx)
+			for _, s := range specs {
+				_, err = b.RecordRunStart(RunRecord{WorkflowID: s.id, DefinitionID: s.definition, TriggerType: s.trigger, TemporalStatus: "running", Metadata: s.metadata, Input: map[string]any{}, CreatedAt: s.created.Format(time.RFC3339Nano)})
+				require.NoError(t, err)
+				_, err = b.UpdateRun(s.id, s.temporal, &model.RunState{Status: s.sub, IsTest: s.stateTest})
+				require.NoError(t, err)
+			}
+			for _, scan := range []int{5000, 7} {
+				maxRunScan = scan
+				for _, f := range filters {
+					want := []string{}
+					counts := RunCounts{}
+					for _, s := range expected(f) {
+						want = append(want, s.id)
+						counts.add(RunRecord{TemporalStatus: s.temporal})
+					}
+					got := []string{}
+					f.Limit = 4
+					for pages := 0; ; pages++ {
+						require.Less(t, pages, 100, "cursor paging must end")
+						page, err := b.SearchRunPage(ctx, f)
+						require.NoError(t, err)
+						require.LessOrEqual(t, len(page.Runs), 4)
+						for _, r := range page.Runs {
+							got = append(got, r.WorkflowID)
+						}
+						if page.Next == nil {
+							break
+						}
+						cursor, err := DecodeRunCursor(page.Next.Encode())
+						require.NoError(t, err)
+						f.Cursor = cursor
+					}
+					require.Equal(t, want, got, "filter %+v, scan %d", f, scan)
+					total, err := b.CountRuns(ctx, f)
+					require.NoError(t, err)
+					if total.Capped {
+						require.LessOrEqual(t, total.Total, counts.Total, "capped counts are lower bounds")
+					} else {
+						require.Equal(t, counts, total, "counts for %+v, scan %d", f, scan)
+					}
+				}
+			}
+			maxRunScan = 5000
+			for _, f := range []RunFilter{{Status: "Paused"}, {RunType: "both"}, {From: "10/01/2026"}, {Status: "paused", Offset: 4}, {Cursor: &RunCursor{WorkflowID: "x"}, Offset: 4}} {
+				f.Limit = 4
+				_, err := b.SearchRunPage(ctx, f)
+				require.Error(t, err, "%+v", f)
+			}
+			_, err = DecodeRunCursor("not-a-cursor")
+			require.Error(t, err)
 		})
 	}
 }

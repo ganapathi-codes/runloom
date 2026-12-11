@@ -32,6 +32,16 @@ export interface RunRecord {
     [key: string]: unknown;
   } | null;
 }
+// Totals for every run matching the Run history filters (GET run-counts). Capped totals are
+// lower bounds: the server stopped checking encrypted run state.
+export interface RunCounts {
+  total: number;
+  completed: number;
+  open: number;
+  failed: number;
+  capped: boolean;
+}
+
 export interface RunAudit {
   event_id: string;
   event_type: string;

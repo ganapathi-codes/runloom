@@ -3,13 +3,13 @@
 <ng-container *ngIf="teamId">
   <div class="metrics" aria-label="Filtered recent run summary">
     <div class="metric">
-      <small>Completed · filtered runs</small><strong>{{ completed }}</strong>
+      <small>Completed · filtered runs</small><strong>{{ total(counts?.completed) }}</strong>
     </div>
     <div class="metric">
-      <small>Open · includes paused / waiting</small><strong>{{ openCount }}</strong>
+      <small>Open · includes paused / waiting</small><strong>{{ total(counts?.open) }}</strong>
     </div>
     <div class="metric">
-      <small>Failed or timed out · filtered runs</small><strong>{{ failed }}</strong>
+      <small>Failed or timed out · filtered runs</small><strong>{{ total(counts?.failed) }}</strong>
     </div>
   </div>
   <div class="toolbar">
@@ -21,19 +21,19 @@
         maxlength="256"
         placeholder="Search run IDs or tag values" /></label
     ><label
-      >Workflow<select [(ngModel)]="workflow" (ngModelChange)="page = 0">
+      >Workflow<select [(ngModel)]="workflow" (ngModelChange)="searchChanged()">
         <option value="">All workflows</option>
         <option *ngFor="let id of workflows" [value]="id">{{ id }}</option>
       </select></label
     ><label
-      >Status<select [(ngModel)]="status" (ngModelChange)="page = 0">
+      >Status<select [(ngModel)]="status" (ngModelChange)="searchChanged()">
         <option value="">All statuses</option>
         <option *ngFor="let value of statuses" [value]="value">
           {{ value.replaceAll('_', ' ') }}
         </option>
       </select></label
     ><label
-      >Run type<select [(ngModel)]="classification" (ngModelChange)="page = 0">
+      >Run type<select [(ngModel)]="classification" (ngModelChange)="searchChanged()">
         <option value="">All runs</option>
         <option value="test">Test runs</option>
         <option value="other">Other runs</option>
@@ -56,22 +56,21 @@
     /></label>
   </div>
   <div class="toolbar">
-    <label>From (UTC)<input type="date" [(ngModel)]="from" (ngModelChange)="page = 0" /></label
-    ><label>Through (UTC)<input type="date" [(ngModel)]="to" (ngModelChange)="page = 0" /></label
+    <label>From (UTC)<input type="date" [(ngModel)]="from" (ngModelChange)="searchChanged()" /></label
+    ><label>Through (UTC)<input type="date" [(ngModel)]="to" (ngModelChange)="searchChanged()" /></label
     ><button (click)="resetFilters()">Clear filters</button
-    ><button [disabled]="busy" (click)="load()">{{ busy ? 'Refreshing…' : 'Refresh runs' }}</button
+    ><button [disabled]="busy" (click)="load(page, true)">{{ busy && !pageLoad ? 'Refreshing…' : 'Refresh runs' }}</button
     ><button (click)="bridge.host?.openManagement('analytics')">View cost analytics</button>
   </div>
   <p class="notice">
-    Search and exact tag filters query all stored runs in this team. Loaded {{ runs.length }}
-    matches, newest first. Workflow, status, run type, dates, totals and sorting apply to loaded
-    matches; load older matches to expand them. Open runs include paused and waiting workflows.
+    Filters and totals cover all stored runs in this team, newest first. Sorting orders the
+    current page. Open runs include paused and waiting workflows.
   </p>
   <section class="panel" [attr.aria-busy]="busy">
     <div class="panel-heading">
       <h2>Workflow runs</h2>
       <span class="muted"
-        >{{ filtered.length }} matching runs ·
+        >{{ total(counts?.total) }} matching runs ·
         {{ refreshed ? 'Refreshed ' + (refreshed | date: 'shortTime') : 'Loading…' }}</span
       >
     </div>
@@ -129,20 +128,20 @@
         </tbody>
       </table>
     </div>
-    <p class="empty" *ngIf="!busy && !filtered.length">
+    <p class="empty" *ngIf="!busy && !runs.length">
       {{
-        runs.length || search || tagKey || workflow || status || classification || from || to
-          ? 'No runs match these filters.'
-          : 'No workflow runs yet. Test a workflow from the builder to get started.'
+        hasNext
+          ? 'No matches in the runs checked so far. Select Next runs to check older runs.'
+          : search || tagKey || workflow || status || classification || from || to
+            ? 'No runs match these filters.'
+            : 'No workflow runs yet. Test a workflow from the builder to get started.'
       }}
     </p>
     <div class="pagination">
-      <span>Page {{ page + 1 }} of {{ pages }}</span
-      ><button [disabled]="page === 0" (click)="page = page - 1">Previous runs</button
-      ><button [disabled]="page + 1 >= pages" (click)="page = page + 1">Next runs</button>
-      <button *ngIf="hasMore" [disabled]="busy" (click)="load(true)">
-        {{ busy ? 'Loading…' : 'Load older matches' }}
-      </button>
+      <span role="status" [class.error]="pageLoad === 'failed'">{{ pageLoadMessage }}</span>
+      <span>{{ pageLabel }}</span
+      ><button [disabled]="busy || page === 0" (click)="previousPage()">Previous runs</button
+      ><button [disabled]="busy || !hasNext" (click)="nextPage()">Next runs</button>
     </div>
   </section>
   <dialog
