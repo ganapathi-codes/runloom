@@ -466,7 +466,7 @@ export function studioSpec(workflow, schedule) {
           maxItems: 6,
         },
         requests_per_minute: integer(1, 10000),
-        max_concurrent_runs: integer(1, 100),
+        max_concurrent_runs: integer(1, 30000),
         allow_draft_runs: { type: 'boolean', default: false, description: 'Allow saved main workflow drafts (version 0) within workflow access. Selected grants must explicitly include 0.' },
         all_workflows: { type: 'boolean', default: false, description: 'Grant every current and future published main workflow version in the account team. Saving true replaces individual grants and their field restrictions.' },
         grants: {

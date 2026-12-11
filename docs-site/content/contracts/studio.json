@@ -21679,7 +21679,7 @@
           "max_concurrent_runs": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 100
+            "maximum": 30000
           },
           "allow_draft_runs": {
             "type": "boolean",

@@ -14,8 +14,8 @@ import (
 	"github.com/itsneel/runloom/workflows/internal/consumer"
 	"github.com/itsneel/runloom/workflows/internal/mcp"
 	"github.com/itsneel/runloom/workflows/internal/protection"
-	"github.com/itsneel/runloom/workflows/internal/tenancy"
 	"github.com/itsneel/runloom/workflows/internal/store"
+	"github.com/itsneel/runloom/workflows/internal/tenancy"
 	"go.temporal.io/sdk/client"
 )
 
@@ -125,6 +125,27 @@ func NewRuntime(ctx context.Context, role string) (out *Runtime, err error) {
 		}
 		gateway.ConsumerStore = ledger
 		cleanups = append(cleanups, func() { _ = ledger.Close(context.Background()) })
+		recCtx, cancelRec := context.WithCancel(context.Background())
+		recDone := make(chan struct{})
+		go func() {
+			defer close(recDone)
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-recCtx.Done():
+					return
+				case <-ticker.C:
+					sweepCtx, cancel := context.WithTimeout(recCtx, 30*time.Second)
+					gateway.ReconcileActiveAccounts(sweepCtx)
+					cancel()
+				}
+			}
+		}()
+		cleanups = append(cleanups, func() {
+			cancelRec()
+			<-recDone
+		})
 	}
 	audience := config.Value("RUNLOOM_EXECUTION_AUDIENCE")
 	if audience == "" {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/itsneel/runloom/workflows/internal/consumer"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,9 +58,16 @@ func TestStudioOpenAPIRouteCoverage(t *testing.T) {
 	raw, err := documentation.ReadFile("studio.openapi.json")
 	require.NoError(t, err)
 	var spec struct {
-		OpenAPI  string                                `json:"openapi"`
-		Paths    map[string]map[string]json.RawMessage `json:"paths"`
-		Security []map[string][]string                 `json:"security"`
+		OpenAPI    string                                `json:"openapi"`
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Security   []map[string][]string                 `json:"security"`
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Maximum *int `json:"maximum"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &spec))
 	require.Equal(t, "3.1.0", spec.OpenAPI)
@@ -120,6 +128,9 @@ func TestStudioOpenAPIRouteCoverage(t *testing.T) {
 	require.Equal(t, registered, documented, "Swagger must track every Studio route, without documenting invented operations")
 	require.NotContains(t, spec.Paths, "/runs/{id}/pause")
 	require.NotContains(t, spec.Paths, "/runs/{id}/stop")
+	policySchema := spec.Components.Schemas["ServiceAccountPolicy"]
+	require.NotNil(t, policySchema.Properties["max_concurrent_runs"].Maximum)
+	require.Equal(t, consumer.MaxConcurrentRunsLimit, *policySchema.Properties["max_concurrent_runs"].Maximum)
 }
 
 func TestSwaggerBrowser(t *testing.T) {

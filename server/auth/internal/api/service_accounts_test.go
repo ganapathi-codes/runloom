@@ -176,3 +176,30 @@ func TestServiceAccountLimitStopsProvisioning(t *testing.T) {
 	require.Equal(t, 400, res.Code, res.Body.String())
 	require.Contains(t, res.Body.String(), "service accounts (1)")
 }
+
+type acceptProvider struct {
+	consumer.Provider
+}
+
+func (acceptProvider) Create(_ context.Context, id, _, _ string, _ []string) (string, string, error) {
+	return "provider-" + id, "subject-" + id, nil
+}
+
+func TestServiceAccountMaxConcurrentRunsLimit(t *testing.T) {
+	g := membershipGateway(t)
+	g.OpenTeam = func(context.Context, string) (store.Backend, error) { return workflowReferences{}, nil }
+	g.ConsumerProvider = acceptProvider{}
+	const path = "/api/v1/studio/orgs/org/teams/team/service-accounts"
+	over := `{"name":"Over","scopes":["mcp:access"],"grants":[],"requests_per_minute":60,"max_concurrent_runs":30001}`
+	res := rosterRequest(g, "team-admin", "POST", path, over)
+	require.Equal(t, 422, res.Code, res.Body.String())
+	require.Contains(t, res.Body.String(), "30000")
+
+	atLimit := `{"name":"Max","scopes":["mcp:access"],"grants":[],"requests_per_minute":60,"max_concurrent_runs":30000}`
+	res = rosterRequest(g, "team-admin", "POST", path, atLimit)
+	require.Equal(t, 201, res.Code, res.Body.String())
+	require.Contains(t, res.Body.String(), `"max_concurrent_runs":30000`)
+
+	valid := consumer.Policy{Name: "Max", Scopes: []string{"mcp:access"}, RequestsPerMinute: 60, MaxConcurrentRuns: 30000}
+	require.NoError(t, valid.Validate())
+}

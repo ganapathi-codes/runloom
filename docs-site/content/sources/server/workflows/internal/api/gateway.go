@@ -18,6 +18,7 @@ import (
 	"github.com/itsneel/runloom/workflows/internal/store"
 	"github.com/itsneel/runloom/workflows/internal/tenancy"
 	"go.temporal.io/sdk/client"
+	"golang.org/x/sync/singleflight"
 )
 
 type principalKey struct{}
@@ -27,28 +28,30 @@ type tenantServer struct {
 	backend store.Backend
 }
 type Gateway struct {
-	mcpNodes           *mcp.Nodes
-	MCP                http.Handler
-	Namespaces         *tenancy.Pool
-	Secrets            *access.SecretVault
-	ConsumerVerifier   consumer.Verifier
-	ConsumerStore      consumer.Repository
-	ConsumerProvider   consumer.Provider
-	TemporalNamespace  string
-	Base               *Server
-	Directory          *access.Directory
-	Verifier           access.Verifier
-	Config             access.Config
-	OpenTeam           TeamOpener
-	temporal           client.Client
-	queue              string
-	management         *http.ServeMux
-	mu                 sync.Mutex
-	teams              map[string]tenantServer
-	done               chan struct{}
-	closed             bool
-	Role               string
-	OrganizationEvents func(context.Context, string) ([]access.Event, error)
+	mcpNodes                  *mcp.Nodes
+	MCP                       http.Handler
+	Namespaces                *tenancy.Pool
+	Secrets                   *access.SecretVault
+	ConsumerVerifier          consumer.Verifier
+	ConsumerStore             consumer.Repository
+	ConsumerProvider          consumer.Provider
+	ConsumerReconcileInterval time.Duration
+	reconcileFlights          singleflight.Group
+	TemporalNamespace         string
+	Base                      *Server
+	Directory                 *access.Directory
+	Verifier                  access.Verifier
+	Config                    access.Config
+	OpenTeam                  TeamOpener
+	temporal                  client.Client
+	queue                     string
+	management                *http.ServeMux
+	mu                        sync.Mutex
+	teams                     map[string]tenantServer
+	done                      chan struct{}
+	closed                    bool
+	Role                      string
+	OrganizationEvents        func(context.Context, string) ([]access.Event, error)
 }
 
 func NewGateway(base *Server, d *access.Directory, v access.Verifier, c access.Config, open TeamOpener, temporal client.Client, queue string) *Gateway {

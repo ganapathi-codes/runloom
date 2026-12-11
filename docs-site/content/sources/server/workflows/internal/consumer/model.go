@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const MaxConcurrentRunsLimit = 30000
+
 var Scopes = []string{"workflows:read", "runs:start", "runs:read", "runs:cancel", "runs:callback", "mcp:access"}
 
 type Grant struct {
@@ -69,8 +71,8 @@ func (p Policy) Validate() error {
 			return fmt.Errorf("invalid execution scope")
 		}
 	}
-	if p.RequestsPerMinute < 1 || p.RequestsPerMinute > 10000 || p.MaxConcurrentRuns < 1 || p.MaxConcurrentRuns > 100 {
-		return fmt.Errorf("requests_per_minute must be 1..10000 and max_concurrent_runs 1..100")
+	if p.RequestsPerMinute < 1 || p.RequestsPerMinute > 10000 || p.MaxConcurrentRuns < 1 || p.MaxConcurrentRuns > MaxConcurrentRunsLimit {
+		return fmt.Errorf("requests_per_minute must be 1..10000 and max_concurrent_runs 1..%d", MaxConcurrentRunsLimit)
 	}
 	if p.AllWorkflows {
 		if len(p.Grants) != 0 {
@@ -132,7 +134,7 @@ type Run struct {
 	Fingerprint   string    `json:"fingerprint"`
 	DefinitionID  string    `json:"definition_id"`
 	Version       int       `json:"version"`
-	Sequence      int       `json:"sequence"`
+	Sequence      int64     `json:"sequence"`
 	CreatedAt     time.Time `json:"created_at"`
 	AttemptedAt   time.Time `json:"attempted_at"`
 	TemporalRunID string    `json:"temporal_run_id"`
