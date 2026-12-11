@@ -31,10 +31,11 @@ type Gateway struct {
 	MCP                http.Handler
 	Namespaces         *tenancy.Pool
 	Secrets            *access.SecretVault
-	ConsumerVerifier   consumer.Verifier
-	ConsumerStore      consumer.Repository
-	ConsumerProvider   consumer.Provider
-	TemporalNamespace  string
+	ConsumerVerifier          consumer.Verifier
+	ConsumerStore             consumer.Repository
+	ConsumerProvider          consumer.Provider
+	ConsumerReconcileInterval time.Duration
+	TemporalNamespace         string
 	Base               *Server
 	Directory          *access.Directory
 	Verifier           access.Verifier

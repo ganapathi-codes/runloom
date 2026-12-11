@@ -180,6 +180,7 @@ func newConsumerFixtureClient(t *testing.T, temporalClient client.Client, queue 
 	g.ConsumerStore, err = consumer.Open(ctx, "file", "", "", dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { g.ConsumerStore.Close(ctx) })
+	g.ConsumerReconcileInterval = -1
 	verifier := machineVerifier{}
 	provider := &fakeProvider{}
 	g.ConsumerVerifier, g.ConsumerProvider = verifier, provider
@@ -385,15 +386,16 @@ func TestConsumerLostResponseAndStaleStart(t *testing.T) {
 	require.Equal(t, 1, f.c.starts)
 	key := "stale-key"
 	id := f.team + "-consumer-" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(a.ClientID+":"+hashValue(key))).String()
-	require.NoError(t, f.g.updateLedger(context.Background(), a.ClientID, func(l *consumer.Ledger) error {
-		request := struct {
-			DefinitionID string         `json:"definition_id"`
-			Version      int            `json:"version"`
-			Input        map[string]any `json:"input"`
-		}{"main", 1, map[string]any{"name": "Avery", "password": "hidden"}}
-		l.Runs[id] = consumer.Run{ID: id, Fingerprint: hashValue(request), DefinitionID: "main", Version: 1, Status: "pending", AttemptedAt: time.Now().Add(-time.Hour), Sequence: 2}
-		return nil
-	}))
+	request := struct {
+		DefinitionID string         `json:"definition_id"`
+		Version      int            `json:"version"`
+		Input        map[string]any `json:"input"`
+	}{"main", 1, map[string]any{"name": "Avery", "password": "hidden"}}
+	_, res, err := f.g.ConsumerStore.Reserve(context.Background(), a.ClientID, consumer.Run{
+		ID: id, Fingerprint: hashValue(request), DefinitionID: "main", Version: 1, Status: "pending", AttemptedAt: time.Now().Add(-time.Hour),
+	}, a.MaxConcurrentRuns)
+	require.NoError(t, err)
+	require.Equal(t, consumer.ReservationCreated, res)
 	w = f.call("POST", "/api/v1/runs", a.ClientID, key, startBody())
 	require.Equal(t, 409, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "start_uncertain")
@@ -484,16 +486,18 @@ type faultConsumerStore struct {
 	failed bool
 }
 
-func (f *faultConsumerStore) Swap(ctx context.Context, key string, rev int64, v any) (bool, error) {
-	if l, ok := v.(consumer.Ledger); ok && !f.failed {
-		for _, r := range l.Runs {
-			if r.TemporalRunID != "" {
-				f.failed = true
-				return false, errors.New("simulated persistence failure after acceptance")
-			}
+func (f *faultConsumerStore) Update(ctx context.Context, clientID, runID string, fn func(*consumer.Run) error) (consumer.Run, error) {
+	return f.Repository.Update(ctx, clientID, runID, func(r *consumer.Run) error {
+		before := r.TemporalRunID
+		if err := fn(r); err != nil {
+			return err
 		}
-	}
-	return f.Repository.Swap(ctx, key, rev, v)
+		if before == "" && r.TemporalRunID != "" && !f.failed {
+			f.failed = true
+			return errors.New("simulated persistence failure after acceptance")
+		}
+		return nil
+	})
 }
 func TestConsumerPersistenceFailureNeverCancelsOrRestarts(t *testing.T) {
 	f := newConsumerFixture(t)
@@ -780,4 +784,107 @@ func TestConsumerDraftRunAccess(t *testing.T) {
 	update()
 	require.Equal(t, 403, start("disabled-draft").Code)
 	require.Equal(t, 404, f.call("GET", "/api/v1/runs/"+id, a.ClientID, "", nil).Code)
+}
+
+func TestConsumerMaxConcurrentRuns30000AndPruneExpiry(t *testing.T) {
+	f := newConsumerFixture(t)
+	policy := consumer.Policy{Name: "High concurrency", Scopes: consumer.Scopes, RequestsPerMinute: 1000, MaxConcurrentRuns: consumer.MaxConcurrentRunsLimit, Grants: []consumer.Grant{{DefinitionID: "main", Versions: []int{1}}}}
+	w := f.call("POST", f.adminPath(), "admin", "", policy)
+	require.Equal(t, 201, w.Code, w.Body.String())
+	var created struct {
+		Account consumer.Account `json:"account"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	a := created.Account
+	require.Equal(t, 30000, a.MaxConcurrentRuns)
+	f.verifier[a.ClientID] = consumer.Identity{ClientID: a.ClientID, Subject: a.Subject, Generation: a.Generation, Scopes: a.Scopes}
+
+	policy.MaxConcurrentRuns = consumer.MaxConcurrentRunsLimit + 1
+	require.Equal(t, 422, f.call("POST", f.adminPath(), "admin", "", policy).Code)
+
+	// Start a run, complete it, prune it, and verify retrying the same key returns 409 idempotency_key_expired without restarting.
+	w = f.call("POST", "/api/v1/runs", a.ClientID, "prunable-key-1", startBody())
+	require.Equal(t, 202, w.Code, w.Body.String())
+	id1 := responseID(t, w)
+	f.c.mu.Lock()
+	f.c.runs[id1] = enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	f.c.mu.Unlock()
+	require.Equal(t, 200, f.call("GET", "/api/v1/runs/"+id1, a.ClientID, "", nil).Code)
+
+	pruned, err := f.g.ConsumerStore.Prune(context.Background(), time.Now().UTC().Add(time.Minute), 100)
+	require.NoError(t, err)
+	require.Equal(t, 1, pruned)
+
+	// Payload must be deleted alongside the admission run record.
+	var payload model.RunInput
+	_, err = f.g.ConsumerStore.Read(context.Background(), "payload_"+id1, &payload)
+	require.ErrorIs(t, err, consumer.ErrNotFound)
+
+	// Reusing the pruned key fails closed with 409 idempotency_key_expired and does not start Temporal.
+	retry := f.call("POST", "/api/v1/runs", a.ClientID, "prunable-key-1", startBody())
+	require.Equal(t, 409, retry.Code, retry.Body.String())
+	require.Contains(t, retry.Body.String(), "idempotency_key_expired")
+	require.Equal(t, 1, f.c.starts)
+
+	// Sequence continues monotonically after pruning (sequence 2, not 1).
+	w = f.call("POST", "/api/v1/runs", a.ClientID, "after-prune-key-2", startBody())
+	require.Equal(t, 202, w.Code, w.Body.String())
+	id2 := responseID(t, w)
+	run2, ok, err := f.g.ConsumerStore.Get(context.Background(), a.ClientID, id2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, int64(2), run2.Sequence)
+}
+
+func TestConsumerReconcileThrottleAndLegacyMigration(t *testing.T) {
+	f := newConsumerFixture(t)
+	a := f.account()
+	// Seed a legacy ledger_<clientID> record before any new admission call touches this account.
+	legacyKey := "legacy-migrated-key"
+	legacyID := f.team + "-consumer-" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(a.ClientID+":"+hashValue(legacyKey))).String()
+	request := struct {
+		DefinitionID string         `json:"definition_id"`
+		Version      int            `json:"version"`
+		Input        map[string]any `json:"input"`
+	}{"main", 1, map[string]any{"name": "Avery", "password": "hidden"}}
+	legacy := consumer.NewLedger()
+	legacy.Runs[legacyID] = consumer.Run{
+		ID: legacyID, KeyHash: hashValue(legacyKey), Fingerprint: hashValue(request),
+		DefinitionID: "main", Version: 1, Sequence: 7, CreatedAt: time.Now().UTC().Add(-time.Hour),
+		TemporalRunID: "legacy-temporal-run", Status: "running",
+	}
+	f.c.mu.Lock()
+	f.c.runs[legacyID] = enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+	f.c.mu.Unlock()
+	ok, err := f.g.ConsumerStore.Swap(context.Background(), "ledger_"+a.ClientID, -1, legacy)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Retry of the legacy key succeeds idempotently without starting a duplicate Temporal run.
+	w := f.call("POST", "/api/v1/runs", a.ClientID, legacyKey, startBody())
+	require.Equal(t, 202, w.Code, w.Body.String())
+	require.Equal(t, legacyID, responseID(t, w))
+	require.Equal(t, 0, f.c.starts)
+
+	// Next new run gets sequence 8 (strictly greater than legacy max 7) and fills quota (active == 2).
+	w = f.call("POST", "/api/v1/runs", a.ClientID, "post-migration-key", startBody())
+	require.Equal(t, 202, w.Code, w.Body.String())
+	id2 := responseID(t, w)
+	run2, found, err := f.g.ConsumerStore.Get(context.Background(), a.ClientID, id2)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, int64(8), run2.Sequence)
+
+	// Verify reconcile throttling: with a 1-hour interval, first full-quota call reconciles and claims;
+	// cancelling after claim is still throttled until interval elapses.
+	f.g.ConsumerReconcileInterval = time.Hour
+	require.Equal(t, 429, f.call("POST", "/api/v1/runs", a.ClientID, "over-limit-1", startBody()).Code)
+	f.c.mu.Lock()
+	f.c.runs[id2] = enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	f.c.mu.Unlock()
+	// Still within the 1-hour reconcile throttle, so a start does not hammer Temporal again.
+	require.Equal(t, 429, f.call("POST", "/api/v1/runs", a.ClientID, "over-limit-2", startBody()).Code)
+	// Clearing the throttle lets reconcile settle id2 and admit the new run.
+	f.g.ConsumerReconcileInterval = -1
+	require.Equal(t, 202, f.call("POST", "/api/v1/runs", a.ClientID, "over-limit-2", startBody()).Code)
 }

@@ -125,6 +125,40 @@ func NewRuntime(ctx context.Context, role string) (out *Runtime, err error) {
 		}
 		gateway.ConsumerStore = ledger
 		cleanups = append(cleanups, func() { _ = ledger.Close(context.Background()) })
+		if cfg.ConsumerRunRetentionDays > 0 {
+			pruneCtx, cancelPrune := context.WithCancel(context.Background())
+			pruneDone := make(chan struct{})
+			retention := time.Duration(cfg.ConsumerRunRetentionDays) * 24 * time.Hour
+			pruneOnce := func() {
+				cutoff := time.Now().UTC().Add(-retention)
+				for {
+					stepCtx, cancel := context.WithTimeout(pruneCtx, 30*time.Second)
+					n, pruneErr := ledger.Prune(stepCtx, cutoff, 1000)
+					cancel()
+					if pruneErr != nil || n < 1000 || pruneCtx.Err() != nil {
+						return
+					}
+				}
+			}
+			go func() {
+				defer close(pruneDone)
+				pruneOnce()
+				ticker := time.NewTicker(10 * time.Minute)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-pruneCtx.Done():
+						return
+					case <-ticker.C:
+						pruneOnce()
+					}
+				}
+			}()
+			cleanups = append(cleanups, func() {
+				cancelPrune()
+				<-pruneDone
+			})
+		}
 	}
 	audience := config.Value("RUNLOOM_EXECUTION_AUDIENCE")
 	if audience == "" {

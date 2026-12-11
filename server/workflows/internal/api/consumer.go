@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -26,6 +27,7 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"golang.org/x/sync/errgroup"
 )
 
 type consumerError struct {
@@ -49,32 +51,14 @@ func consumerFailure(w http.ResponseWriter, err error) {
 	}
 	writeJSON(w, value.Status, map[string]any{"error": map[string]string{"code": value.Code, "message": value.Message}})
 }
-func (g *Gateway) ledger(ctx context.Context, id string) (consumer.Ledger, int64, error) {
-	l := consumer.NewLedger()
-	rev, err := g.ConsumerStore.Read(ctx, "ledger_"+id, &l)
-	if errors.Is(err, consumer.ErrNotFound) {
-		return l, -1, nil
+func (g *Gateway) reconcileInterval() time.Duration {
+	if g.ConsumerReconcileInterval < 0 {
+		return 0
 	}
-	return l, rev, err
-}
-func (g *Gateway) updateLedger(ctx context.Context, id string, fn func(*consumer.Ledger) error) error {
-	for i := 0; i < 32; i++ {
-		l, rev, err := g.ledger(ctx, id)
-		if err != nil {
-			return err
-		}
-		if err = fn(&l); err != nil {
-			return err
-		}
-		ok, err := g.ConsumerStore.Swap(ctx, "ledger_"+id, rev, l)
-		if err != nil {
-			return err
-		}
-		if ok {
-			return nil
-		}
+	if g.ConsumerReconcileInterval == 0 {
+		return time.Second
 	}
-	return fmt.Errorf("consumer admission contention")
+	return g.ConsumerReconcileInterval
 }
 func (g *Gateway) consumerRequest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Pragma", "no-cache")
@@ -143,20 +127,14 @@ func (g *Gateway) serveAccountExecution(w http.ResponseWriter, r *http.Request, 
 		consumerFailure(w, cerror(403, "insufficient_scope", "Required execution scope is not granted."))
 		return
 	}
-	// Rate counters have their own revision scope, independent of run admission.
-	err := g.updateLedger(ctx, "rate-"+a.ClientID, func(l *consumer.Ledger) error {
-		minute := time.Now().Unix() / 60
-		if l.Minute != minute {
-			l.Minute, l.Requests = minute, 0
-		}
-		if l.Requests >= a.RequestsPerMinute {
-			return cerror(429, "rate_limit", "Request quota exceeded.")
-		}
-		l.Requests++
-		return nil
-	})
+	// Rate counters are updated atomically per account, independent of run admission.
+	allowed, err := g.ConsumerStore.Hit(ctx, a.ClientID, time.Now().Unix()/60, a.RequestsPerMinute)
 	if err != nil {
 		consumerFailure(w, err)
+		return
+	}
+	if !allowed {
+		consumerFailure(w, cerror(429, "rate_limit", "Request quota exceeded."))
 		return
 	}
 	tenant, err := g.tenant(ctx, a.TeamID)
@@ -180,8 +158,9 @@ func (g *Gateway) serveAccountExecution(w http.ResponseWriter, r *http.Request, 
 		}
 	}))
 }
-func pageOptions(r *http.Request) (int, int, error) {
-	limit, after := 50, 0
+func pageOptions(r *http.Request) (int, int64, error) {
+	limit := 50
+	var after int64
 	var err error
 	if s := r.URL.Query().Get("limit"); s != "" {
 		limit, err = strconv.Atoi(s)
@@ -190,7 +169,7 @@ func pageOptions(r *http.Request) (int, int, error) {
 		}
 	}
 	if s := r.URL.Query().Get("after"); s != "" {
-		after, err = strconv.Atoi(s)
+		after, err = strconv.ParseInt(s, 10, 64)
 		if err != nil || after < 0 {
 			return 0, 0, cerror(422, "invalid_pagination", "after must be a nonnegative cursor")
 		}
@@ -237,7 +216,7 @@ func (g *Gateway) consumerWorkflows(w http.ResponseWriter, r *http.Request, s *S
 		return err
 	}
 	items := []map[string]any{}
-	matched := 0
+	var matched int64
 	next := ""
 	grants, err := publishedGrants(s, a)
 	if err != nil {
@@ -268,7 +247,7 @@ scan:
 				continue
 			}
 			if len(items) == limit {
-				next = strconv.Itoa(matched)
+				next = strconv.FormatInt(matched, 10)
 				break scan
 			}
 			matched++
@@ -342,11 +321,25 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 	}
 	fingerprint, keyHash := hashValue(body), hashValue(key)
 	id := a.TeamID + "-consumer-" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(a.ClientID+":"+keyHash)).String()
-	l, _, err := g.ledger(r.Context(), a.ClientID)
+	existing, found, err := g.ConsumerStore.Get(r.Context(), a.ClientID, id)
 	if err != nil {
 		return err
 	}
-	if existing, ok := l.Runs[id]; ok && existing.Fingerprint != fingerprint {
+	if !found {
+		if _, runErr := s.modules.Runs.GetRun(id); runErr == nil {
+			// Re-check admission once in case a concurrent start inserted both records.
+			existing, found, err = g.ConsumerStore.Get(r.Context(), a.ClientID, id)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return cerror(409, "idempotency_key_expired", "Idempotency key has expired after retention pruning.")
+			}
+		} else if !errors.Is(runErr, store.ErrNotFound) {
+			return runErr
+		}
+	}
+	if found && existing.Fingerprint != fingerprint {
 		return cerror(409, "idempotency_conflict", "This key was already used for a different request.")
 	}
 	source := "consumer"
@@ -356,14 +349,12 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 	// A retry after a draft edit must use the snapshot from the original admission.
 	var prepared model.RunInput
 	haveSnapshot := false
-	if version == 0 {
-		if _, exists := l.Runs[id]; exists {
-			_, err = g.ConsumerStore.Read(r.Context(), "payload_"+id, &prepared)
-			if err != nil && !errors.Is(err, consumer.ErrNotFound) {
-				return err
-			}
-			haveSnapshot = err == nil
+	if version == 0 && found {
+		_, err = g.ConsumerStore.Read(r.Context(), "payload_"+id, &prepared)
+		if err != nil && !errors.Is(err, consumer.ErrNotFound) {
+			return err
 		}
+		haveSnapshot = err == nil
 	}
 	if !haveSnapshot {
 		prepared, err = s.prepareConsumerInput(r, body.DefinitionID, version, body.Input)
@@ -386,8 +377,8 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 		}
 	}
 	if errors.Is(err, store.ErrRetired) {
-		if prior, ok := l.Runs[id]; ok && prior.TemporalRunID != "" {
-			writeJSON(w, 202, map[string]any{"id": id, "definition_id": body.DefinitionID, "version": version, "status": prior.Status})
+		if found && existing.TemporalRunID != "" {
+			writeJSON(w, 202, map[string]any{"id": id, "definition_id": body.DefinitionID, "version": version, "status": existing.Status})
 			return nil
 		}
 		return cerror(409, "workflow_retired", "The workflow or a pinned child is retired.")
@@ -395,43 +386,35 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 	if err != nil {
 		return err
 	}
-	// Refresh active reservations before enforcing concurrency. Unknown executions
-	// retain their slot; an outage must never accidentally release quota.
-	l, _, err = g.ledger(r.Context(), a.ClientID)
+	candidate := consumer.Run{
+		ID:           id,
+		KeyHash:      keyHash,
+		Fingerprint:  fingerprint,
+		DefinitionID: body.DefinitionID,
+		Version:      version,
+		CreatedAt:    time.Now().UTC(),
+		Status:       "pending",
+	}
+	run, res, err := g.ConsumerStore.Reserve(r.Context(), a.ClientID, candidate, a.MaxConcurrentRuns)
 	if err != nil {
 		return err
 	}
-	for _, entry := range l.Runs {
-		if !consumer.Terminal(entry.Status) {
-			if err = g.refreshConsumerRun(r.Context(), s, a, entry); err != nil {
-				return err
-			}
+	if res == consumer.ReservationFull {
+		if err := g.reconcileConsumerQuota(r.Context(), s, a); err != nil {
+			return err
+		}
+		run, res, err = g.ConsumerStore.Reserve(r.Context(), a.ClientID, candidate, a.MaxConcurrentRuns)
+		if err != nil {
+			return err
 		}
 	}
-	var run consumer.Run
-	err = g.updateLedger(r.Context(), a.ClientID, func(l *consumer.Ledger) error {
-		if existing, ok := l.Runs[id]; ok {
-			if existing.Fingerprint != fingerprint {
-				return cerror(409, "idempotency_conflict", "This key was already used for a different request.")
-			}
-			run = existing
-			return nil
+	switch res {
+	case consumer.ReservationExisting:
+		if run.Fingerprint != fingerprint {
+			return cerror(409, "idempotency_conflict", "This key was already used for a different request.")
 		}
-		active := 0
-		for _, v := range l.Runs {
-			if !consumer.Terminal(v.Status) {
-				active++
-			}
-		}
-		if active >= a.MaxConcurrentRuns {
-			return cerror(429, "concurrency_limit", "Concurrent run quota exceeded.")
-		}
-		run = consumer.Run{ID: id, KeyHash: keyHash, Fingerprint: fingerprint, DefinitionID: body.DefinitionID, Version: version, Sequence: len(l.Runs) + 1, CreatedAt: time.Now().UTC(), Status: "pending"}
-		l.Runs[id] = run
-		return nil
-	})
-	if err != nil {
-		return err
+	case consumer.ReservationFull:
+		return cerror(429, "concurrency_limit", "Concurrent run quota exceeded.")
 	}
 	// Store immutable payload separately so the admission ledger stays bounded.
 	var input model.RunInput
@@ -466,13 +449,10 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 		if desc.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration() < time.Hour {
 			return cerror(503, "retention_unsafe", "Execution API requires Temporal retention of at least one hour.")
 		}
-		err = g.updateLedger(r.Context(), a.ClientID, func(l *consumer.Ledger) error {
-			current := l.Runs[id]
+		run, err = g.ConsumerStore.Update(r.Context(), a.ClientID, id, func(current *consumer.Run) error {
 			if current.AttemptedAt.IsZero() {
 				current.AttemptedAt = time.Now().UTC()
 			}
-			l.Runs[id] = current
-			run = current
 			return nil
 		})
 		if err != nil {
@@ -495,14 +475,12 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 			if run.TemporalRunID == "" {
 				return fmt.Errorf("missing Temporal run identity")
 			}
-			err = g.updateLedger(r.Context(), a.ClientID, func(l *consumer.Ledger) error {
-				current := l.Runs[id]
-				current.TemporalRunID = run.TemporalRunID
+			temporalID := run.TemporalRunID
+			run, err = g.ConsumerStore.Update(r.Context(), a.ClientID, id, func(current *consumer.Run) error {
+				current.TemporalRunID = temporalID
 				if current.Status == "pending" {
 					current.Status = "running"
 				}
-				l.Runs[id] = current
-				run = current
 				return nil
 			})
 			if err != nil {
@@ -566,29 +544,118 @@ func (s *Server) prepareConsumerInput(r *http.Request, id string, version int, f
 	return out, nil
 }
 
-func (g *Gateway) refreshConsumerRun(ctx context.Context, s *Server, a consumer.Account, run consumer.Run) error {
-	if consumer.Terminal(run.Status) {
+func (g *Gateway) reconcileConsumerQuota(ctx context.Context, s *Server, a consumer.Account) error {
+	claimed, err := g.ConsumerStore.Claim(ctx, a.ClientID, "reconcile", g.reconcileInterval())
+	if err != nil || !claimed {
+		return err
+	}
+	recCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	candidates, err := g.ConsumerStore.Stalest(recCtx, a.ClientID, 256)
+	if err != nil || len(candidates) == 0 {
+		return err
+	}
+	var mu sync.Mutex
+	var touched []string
+	eg, egCtx := errgroup.WithContext(recCtx)
+	eg.SetLimit(16)
+	for _, entry := range candidates {
+		entry := entry
+		eg.Go(func() error {
+			d, err := s.temporal.DescribeWorkflowExecution(egCtx, entry.ID, entry.TemporalRunID)
+			if err != nil {
+				var missing *serviceerror.NotFound
+				if errors.As(err, &missing) {
+					// Unknown executions retain their slot; rotate checked_at so they do not starve other runs.
+					mu.Lock()
+					touched = append(touched, entry.ID)
+					mu.Unlock()
+					return nil
+				}
+				return err
+			}
+			status := strings.ToLower(d.GetWorkflowExecutionInfo().GetStatus().String())
+			temporalID := d.GetWorkflowExecutionInfo().GetExecution().GetRunId()
+			if consumer.Terminal(status) {
+				_, err = g.ConsumerStore.Settle(egCtx, a.ClientID, entry.ID, status, temporalID)
+				return err
+			}
+			if entry.Status != status || entry.TemporalRunID != temporalID {
+				if _, err := g.ConsumerStore.Update(egCtx, a.ClientID, entry.ID, func(current *consumer.Run) error {
+					if !consumer.Terminal(current.Status) {
+						current.Status = status
+						if temporalID != "" {
+							current.TemporalRunID = temporalID
+						}
+					}
+					return nil
+				}); err != nil && !errors.Is(err, consumer.ErrNotFound) {
+					return err
+				}
+				return nil
+			}
+			mu.Lock()
+			touched = append(touched, entry.ID)
+			mu.Unlock()
+			return nil
+		})
+	}
+	waitErr := eg.Wait()
+	if len(touched) > 0 && ctx.Err() == nil {
+		if touchErr := g.ConsumerStore.Touch(ctx, a.ClientID, touched); touchErr != nil && waitErr == nil {
+			waitErr = touchErr
+		}
+	}
+	if waitErr != nil && recCtx.Err() != nil && ctx.Err() == nil {
 		return nil
+	}
+	return waitErr
+}
+
+func (g *Gateway) refreshConsumerRun(ctx context.Context, s *Server, a consumer.Account, run consumer.Run) (consumer.Run, error) {
+	if consumer.Terminal(run.Status) {
+		return run, nil
 	}
 	d, err := s.temporal.DescribeWorkflowExecution(ctx, run.ID, run.TemporalRunID)
 	if err != nil {
 		var missing *serviceerror.NotFound
 		if errors.As(err, &missing) {
-			return nil
+			return run, nil
 		}
-		return err
+		return run, err
 	}
 	status := strings.ToLower(d.GetWorkflowExecutionInfo().GetStatus().String())
 	temporalID := d.GetWorkflowExecutionInfo().GetExecution().GetRunId()
-	return g.updateLedger(ctx, a.ClientID, func(l *consumer.Ledger) error {
-		current, ok := l.Runs[run.ID]
-		if !ok {
-			return consumer.ErrNotFound
+	if consumer.Terminal(status) {
+		settled, err := g.ConsumerStore.Settle(ctx, a.ClientID, run.ID, status, temporalID)
+		if err != nil {
+			return run, err
 		}
+		if settled {
+			run.Status = status
+			if temporalID != "" {
+				run.TemporalRunID = temporalID
+			}
+			return run, nil
+		}
+		latest, ok, err := g.ConsumerStore.Get(ctx, a.ClientID, run.ID)
+		if err != nil {
+			return run, err
+		}
+		if !ok {
+			return run, consumer.ErrNotFound
+		}
+		return latest, nil
+	}
+	if run.Status == status && run.TemporalRunID == temporalID {
+		return run, nil
+	}
+	return g.ConsumerStore.Update(ctx, a.ClientID, run.ID, func(current *consumer.Run) error {
 		if !consumer.Terminal(current.Status) {
 			current.Status = status
-			current.TemporalRunID = temporalID
-			l.Runs[run.ID] = current
+			if temporalID != "" {
+				current.TemporalRunID = temporalID
+			}
 		}
 		return nil
 	})
@@ -598,33 +665,46 @@ func (g *Gateway) consumerRuns(w http.ResponseWriter, r *http.Request, s *Server
 	if err != nil {
 		return err
 	}
-	l, _, err := g.ledger(r.Context(), a.ClientID)
-	if err != nil {
-		return err
-	}
-	entries := []consumer.Run{}
-	for _, run := range l.Runs {
-		if run.Sequence <= after {
-			continue
-		}
-		if _, ok := a.Grant(run.DefinitionID, run.Version); !ok {
-			continue
-		}
-		if id := r.URL.Query().Get("definition_id"); id != "" && run.DefinitionID != id {
-			continue
-		}
-		entries = append(entries, run)
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Sequence < entries[j].Sequence })
-	next := ""
-	if len(entries) > limit {
-		next = strconv.Itoa(entries[limit-1].Sequence)
-		entries = entries[:limit]
-	}
+	filterDef := r.URL.Query().Get("definition_id")
+	const (
+		batchSize  = 200
+		maxBatches = 10
+	)
 	items := []map[string]any{}
-	for _, run := range entries {
-		items = append(items, map[string]any{"id": run.ID, "definition_id": run.DefinitionID, "version": run.Version, "status": run.Status, "created_at": run.CreatedAt})
+	cursor := after
+	next := ""
+	for batch := 0; batch < maxBatches; batch++ {
+		rows, err := g.ConsumerStore.List(r.Context(), a.ClientID, cursor, batchSize)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			next = ""
+			break
+		}
+		for _, run := range rows {
+			if _, ok := a.Grant(run.DefinitionID, run.Version); !ok {
+				cursor = run.Sequence
+				continue
+			}
+			if filterDef != "" && run.DefinitionID != filterDef {
+				cursor = run.Sequence
+				continue
+			}
+			if len(items) == limit {
+				next = strconv.FormatInt(cursor, 10)
+				goto done
+			}
+			items = append(items, map[string]any{"id": run.ID, "definition_id": run.DefinitionID, "version": run.Version, "status": run.Status, "created_at": run.CreatedAt})
+			cursor = run.Sequence
+		}
+		if len(rows) < batchSize {
+			next = ""
+			break
+		}
+		next = strconv.FormatInt(cursor, 10)
 	}
+done:
 	writeJSON(w, 200, map[string]any{"items": items, "next_cursor": next})
 	return nil
 }
@@ -633,11 +713,10 @@ func (g *Gateway) consumerRun(w http.ResponseWriter, r *http.Request, s *Server,
 		return cerror(404, "not_found", "Run not found.")
 	}
 	id := parts[1]
-	l, _, err := g.ledger(r.Context(), a.ClientID)
+	run, ok, err := g.ConsumerStore.Get(r.Context(), a.ClientID, id)
 	if err != nil {
 		return err
 	}
-	run, ok := l.Runs[id]
 	if !ok {
 		return cerror(404, "not_found", "Run not found.")
 	}
@@ -645,14 +724,10 @@ func (g *Gateway) consumerRun(w http.ResponseWriter, r *http.Request, s *Server,
 	if !ok {
 		return cerror(404, "not_found", "Run not found.")
 	}
-	if err = g.refreshConsumerRun(r.Context(), s, a, run); err != nil {
-		return err
-	}
-	l, _, err = g.ledger(r.Context(), a.ClientID)
+	run, err = g.refreshConsumerRun(r.Context(), s, a, run)
 	if err != nil {
 		return err
 	}
-	run = l.Runs[id]
 	if scope == "runs:callback" {
 		return consumerCallback(w, r, s, run, parts[3], a.ClientID)
 	}

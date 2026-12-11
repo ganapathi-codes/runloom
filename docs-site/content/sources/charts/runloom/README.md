@@ -1,42 +1,12 @@
-# Runloom Helm chart
+# Runloom
 
-Use the [Helm values guide](../../docs/helm-values.md) to choose a deployment mode, prepare required resources, and configure optional features.
+Runloom is a self-hosted workflow builder for teams whose processes span people and software. In Runloom Studio, a builder draws the steps and publishes a version. An operator can then open an individual run, see which step is waiting, and act when a decision is needed. Temporal keeps track of progress while the run waits.
 
-## Documentation website
+Consider employee onboarding. The run waits for a manager to approve account setup. The workflow can route an approval to parallel setup steps and a rejection to a step that records the decision. The browser demo lets you approve a sample request and see it continue. The downloadable example uses simulated email and chat setup. [Try the browser demo](https://itsneel.github.io/runloom/#playground) · [Explore the example workflow](https://github.com/itsneel/runloom/blob/master/examples/employee-onboarding.json)
 
-The independent `docs` Deployment and ClusterIP Service serve the documentation site on a separate browser origin. `docs.publicURL` defaults to http://localhost:4400 and is mounted into Studio's public configuration; the sidebar opens it in a new tab. Docs receive `auth.publicURL` as their return-to-Studio destination. Neither public file includes credentials. `make k8s-docs` forwards the service locally, and `make k8s-open` forwards docs together with Studio. `K8S_DOCS_PORT=4500 make k8s-upgrade` changes the installed local docs address and sidebar link together.
+## Deploy Runloom on Kubernetes
 
-For hosted installations, publish the independent image with `make docker-build-docs` and configure a separate DNS record and certificate. Example values:
-
-```yaml
-docs:
-  publicURL: https://docs.example.com
-  image:
-    repository: registry.example.com/runloom-docs
-    tag: your-release
-  ingress:
-    enabled: true
-    className: nginx
-    tls:
-      - secretName: docs-tls
-        hosts: [docs.example.com]
-```
-
-The chart derives the docs ingress hostname from `docs.publicURL`; it does not add a `/docs` path to Studio. Ingress controllers and certificate provisioning remain operator-managed. To use an external static host, set `docs.enabled=false` while retaining its separate `docs.publicURL`. Documentation has no database, service tokens or backend runtime dependency. Its HTTP health check participates in `helm test` when enabled. Native builds and the non-containerized marketing website remain independent.
-
-Updated: 2026-10-15. Chart version 0.1.0 targets the independent-service architecture. Local Make commands bootstrap the dependencies before installing this chart. Direct Helm and hosted deployments retain operator-managed database and credential references.
-
-Ingress remains optional. See [optional ingress setup](../runloom-ingress/README.md) for the separate NGINX controller release, existing-controller mode and externally managed routing. The local hostname examples use `studio.runloom.dev` with HTTPS; default port-forward access remains `http://localhost:4200`.
-
-## Mounted backend configuration
-
-Workflows automatically registers a Temporal namespace and typed run attributes for every organization; workers discover them without restarting. `temporal.namespacePrefix` defaults to the release fullname and must remain stable. Use a unique prefix for each environment sharing Temporal. `temporal.retentionDays` defaults to 30 and applies when a namespace is created. `temporal.namespace` is only the bootstrap client namespace. Hosted self-managed Temporal must grant namespace/search-attribute provisioning permissions. See [organization namespaces](../../docs/temporal-organizations.md). Old shared-namespace runs and schedules are not migrated.
-
-`make test-k8s-services` checks browser login, consumer execution and automatic multi-org namespace/tagging behavior against the selected local kind release. It uses temporary port-forwards and a private replay-key file, then removes both. Stop any existing Studio port-forward first. To check a separate PostgreSQL installation, use `make k8s-up K8S_RELEASE=runloom-pg K8S_NAMESPACE=runloom-pg K8S_DATABASE=postgres K8S_PORT=4400`, then `make test-k8s-services K8S_RELEASE=runloom-pg K8S_NAMESPACE=runloom-pg`. Synthetic test records are retained.
-
-The chart renders separate `api.yaml` (gateway), `auth.yaml`, `workflows.yaml`, `management.yaml` and `worker.yaml` entries in the release ConfigMap. Each backend mounts only its entry read-only at `/etc/runloom/config.yaml`, selected by `RUNLOOM_CONFIG_FILE`. Auth, Workflows and Management mount their own database URL and workload token; the worker shares only the Workflows database and has its own workload token. The gateway has no database or credential mounts. No secret values belong in configuration values or ConfigMaps. A configuration checksum triggers rollouts when settings change.
-
-Application Deployments include Angular host, workflows UI, management UI, gateway, Auth, Workflow API, Management, worker and the optional Assistant. Each has its own independently built runtime image. Database setup and local administrator setup use separate short-lived tool images. The gateway is built from `server/gateway/`. Development mode adds persistent Temporal, Keycloak with its own PostgreSQL database, and Mailpit. The guarded local helper provisions the application database server and credentials; the database-setup hook provisions database owners when enabled.
+This chart deploys Runloom Studio, the gateway, backend services, and the worker that executes workflow steps. For a local evaluation, the installer prepares a development environment. For a shared cluster, prepare the database, identity provider, Temporal service, and Kubernetes Secrets before installing. Choose the setup that matches your environment. [Helm configuration guide](https://github.com/itsneel/runloom/blob/master/docs/helm-values.md)
 
 ## Automatic local installation
 
@@ -150,6 +120,42 @@ keycloak:
 4. Install or upgrade with your values. In external mode Helm creates the Keycloak Deployment and skips the identity database Service and StatefulSet. Restart Keycloak after rotating the referenced database credentials.
 
 **Moving an existing installation requires a database migration.** Stop Keycloak writes, back up the existing database, and restore it to the destination before applying the new values. Pointing Keycloak at an empty database initializes a fresh realm. Verify your existing users, clients and organizations after cutover. Keep the source backup and volume until verification is complete.
+
+## Documentation website
+
+The independent `docs` Deployment and ClusterIP Service serve the documentation site on a separate browser origin. `docs.publicURL` defaults to http://localhost:4400 and is mounted into Studio's public configuration; the sidebar opens it in a new tab. Docs receive `auth.publicURL` as their return-to-Studio destination. Neither public file includes credentials. `make k8s-docs` forwards the service locally, and `make k8s-open` forwards docs together with Studio. `K8S_DOCS_PORT=4500 make k8s-upgrade` changes the installed local docs address and sidebar link together.
+
+For hosted installations, publish the independent image with `make docker-build-docs` and configure a separate DNS record and certificate. Example values:
+
+```yaml
+docs:
+  publicURL: https://docs.example.com
+  image:
+    repository: registry.example.com/runloom-docs
+    tag: your-release
+  ingress:
+    enabled: true
+    className: nginx
+    tls:
+      - secretName: docs-tls
+        hosts: [docs.example.com]
+```
+
+The chart derives the docs ingress hostname from `docs.publicURL`; it does not add a `/docs` path to Studio. Ingress controllers and certificate provisioning remain operator-managed. To use an external static host, set `docs.enabled=false` while retaining its separate `docs.publicURL`. Documentation has no database, service tokens or backend runtime dependency. Its HTTP health check participates in `helm test` when enabled. Native builds and the non-containerized marketing website remain independent.
+
+Updated: 2026-10-15. Chart version 0.1.0 targets the independent-service architecture. Local Make commands bootstrap the dependencies before installing this chart. Direct Helm and hosted deployments retain operator-managed database and credential references.
+
+Ingress remains optional. See [optional ingress setup](../runloom-ingress/README.md) for the separate NGINX controller release, existing-controller mode and externally managed routing. The local hostname examples use `studio.runloom.dev` with HTTPS; default port-forward access remains `http://localhost:4200`.
+
+## Mounted backend configuration
+
+Workflows automatically registers a Temporal namespace and typed run attributes for every organization; workers discover them without restarting. `temporal.namespacePrefix` defaults to the release fullname and must remain stable. Use a unique prefix for each environment sharing Temporal. `temporal.retentionDays` defaults to 30 and applies when a namespace is created. `temporal.namespace` is only the bootstrap client namespace. Hosted self-managed Temporal must grant namespace/search-attribute provisioning permissions. See [organization namespaces](../../docs/temporal-organizations.md). Old shared-namespace runs and schedules are not migrated.
+
+`make test-k8s-services` checks browser login, consumer execution and automatic multi-org namespace/tagging behavior against the selected local kind release. It uses temporary port-forwards and a private replay-key file, then removes both. Stop any existing Studio port-forward first. To check a separate PostgreSQL installation, use `make k8s-up K8S_RELEASE=runloom-pg K8S_NAMESPACE=runloom-pg K8S_DATABASE=postgres K8S_PORT=4400`, then `make test-k8s-services K8S_RELEASE=runloom-pg K8S_NAMESPACE=runloom-pg`. Synthetic test records are retained.
+
+The chart renders separate `api.yaml` (gateway), `auth.yaml`, `workflows.yaml`, `management.yaml` and `worker.yaml` entries in the release ConfigMap. Each backend mounts only its entry read-only at `/etc/runloom/config.yaml`, selected by `RUNLOOM_CONFIG_FILE`. Auth, Workflows and Management mount their own database URL and workload token; the worker shares only the Workflows database and has its own workload token. The gateway has no database or credential mounts. No secret values belong in configuration values or ConfigMaps. A configuration checksum triggers rollouts when settings change.
+
+Application Deployments include Angular host, workflows UI, management UI, gateway, Auth, Workflow API, Management, worker and the optional Assistant. Each has its own independently built runtime image. Database setup and local administrator setup use separate short-lived tool images. The gateway is built from `server/gateway/`. Development mode adds persistent Temporal, Keycloak with its own PostgreSQL database, and Mailpit. The guarded local helper provisions the application database server and credentials; the database-setup hook provisions database owners when enabled.
 
 ## Upgrades from the previous chart
 

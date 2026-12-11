@@ -414,6 +414,10 @@
         "output_schema": {
           "type": "object"
         },
+        "continue_on_error": {
+          "type": "boolean",
+          "description": "When true, an item failure records a failed item envelope instead of cancelling sibling items."
+        },
         "foreach": {
           "type": "object",
           "additionalProperties": false,
@@ -1839,6 +1843,10 @@
         "output_schema": {
           "type": "object",
           "description": "Validates the entire node output at runtime before downstream nodes execute."
+        },
+        "continue_on_error": {
+          "type": "boolean",
+          "description": "When true, a branch failure records a failed branch entry instead of cancelling sibling branches."
         }
       }
     },
@@ -1904,7 +1912,15 @@
                 ],
                 "properties": {
                   "secret": {
-                    "$ref": "#/$defs/identifier"
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/identifier"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                      }
+                    ]
                   },
                   "prefix": {
                     "enum": [
@@ -1912,6 +1928,16 @@
                       "Bearer ",
                       "Basic "
                     ]
+                  },
+                  "allowed_secrets": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/identifier"
+                    },
+                    "description": "Closed allowlist of team secret names required when secret uses a workflow expression."
                   }
                 }
               }
@@ -1927,6 +1953,27 @@
               "uniqueItems": true,
               "maxItems": 200,
               "description": "Return these HTTP errors as bounded JSON results instead of raising an activity failure."
+            },
+            "response_headers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$"
+              },
+              "uniqueItems": true,
+              "maxItems": 16,
+              "description": "Allowlisted non-sensitive response headers returned under output.headers with lowercase keys."
+            },
+            "unredacted_keys": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "uniqueItems": true,
+              "maxItems": 16,
+              "description": "Allowlisted non-credential JSON key names exempted from heuristic key-name redaction; secret values are still scrubbed."
             }
           }
         },
@@ -2309,14 +2356,30 @@
               "$ref": "#/$defs/condition-expression"
             },
             "max_iterations": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 100
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                }
+              ]
             },
             "wait_seconds": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 86400
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 86400
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                }
+              ]
             },
             "output": {}
           }

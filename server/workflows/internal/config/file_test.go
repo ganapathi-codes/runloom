@@ -110,3 +110,35 @@ func TestCredentialLimitConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestConsumerRunRetentionDaysConfiguration(t *testing.T) {
+	t.Setenv("RUNLOOM_CONSUMER_RUN_RETENTION_DAYS", "")
+	t.Setenv("TEMPORAL_RETENTION_DAYS", "")
+	fixture(t, "RUNLOOM_DATABASE_DRIVER: file\n")
+	if err := Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if FromEnv().ConsumerRunRetentionDays != 0 {
+		t.Fatalf("expected disabled default, got %d", FromEnv().ConsumerRunRetentionDays)
+	}
+	fixture(t, "TEMPORAL_RETENTION_DAYS: 7\nRUNLOOM_CONSUMER_RUN_RETENTION_DAYS: 30\n")
+	if err := Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if FromEnv().ConsumerRunRetentionDays != 30 {
+		t.Fatalf("expected 30, got %d", FromEnv().ConsumerRunRetentionDays)
+	}
+	for _, content := range []string{
+		"RUNLOOM_CONSUMER_RUN_RETENTION_DAYS: 0\n",
+		"RUNLOOM_CONSUMER_RUN_RETENTION_DAYS: -5\n",
+		"TEMPORAL_RETENTION_DAYS: 7\nRUNLOOM_CONSUMER_RUN_RETENTION_DAYS: 7\n",
+		"TEMPORAL_RETENTION_DAYS: 7\nRUNLOOM_CONSUMER_RUN_RETENTION_DAYS: 3\n",
+		"RUNLOOM_CONSUMER_RUN_RETENTION_DAYS: 36501\n",
+		"RUNLOOM_CONSUMER_RUN_RETENTION_DAYS: invalid\n",
+	} {
+		fixture(t, content)
+		if Initialize() == nil {
+			t.Errorf("accepted invalid config %q", content)
+		}
+	}
+}
