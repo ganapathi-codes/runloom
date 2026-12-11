@@ -158,12 +158,52 @@ func TestAdmissionConformance(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, ok)
 
-			// 8. Reopen verifies durability on disk / database.
-			reopened := openDriverRepo(t, driver, dir)
-			afterReopen, found, err := reopened.Get(ctx, clientID, r6.ID)
+			// 8. Prune removes terminal runs and payload_<id>, records tombstones, preserves active runs and monotonic sequences.
+			swapped, err := r.Swap(ctx, "payload_"+listed[0].ID, -1, map[string]string{"v": "old"})
+			require.NoError(t, err)
+			require.True(t, swapped)
+			swapped, err = r.Swap(ctx, "payload_"+r6.ID, -1, map[string]string{"v": "active"})
+			require.NoError(t, err)
+			require.True(t, swapped)
+			pruned, err := r.Prune(ctx, time.Now().UTC().Add(time.Minute), 100)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, pruned, 1)
+
+			_, found, err := r.Get(ctx, clientID, listed[0].ID)
+			require.NoError(t, err)
+			require.False(t, found)
+			var payload map[string]string
+			_, err = r.Read(ctx, "payload_"+listed[0].ID, &payload)
+			require.ErrorIs(t, err, ErrNotFound)
+
+			// Re-reserving a pruned key returns ReservationExpired atomically without creating a duplicate.
+			_, resExpired, err := r.Reserve(ctx, clientID, Run{ID: listed[0].ID, Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 10)
+			require.NoError(t, err)
+			require.Equal(t, ReservationExpired, resExpired)
+
+			// Active run and its payload remain intact.
+			_, found, err = r.Get(ctx, clientID, r6.ID)
 			require.NoError(t, err)
 			require.True(t, found)
-			require.Equal(t, r6.Sequence, afterReopen.Sequence)
+			_, err = r.Read(ctx, "payload_"+r6.ID, &payload)
+			require.NoError(t, err)
+			require.Equal(t, "active", payload["v"])
+
+			// Next sequence strictly exceeds prior max (7, never reuses 1).
+			r7, res, err := r.Reserve(ctx, clientID, Run{ID: "run-after-prune-" + clientID, Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 10)
+			require.NoError(t, err)
+			require.Equal(t, ReservationCreated, res)
+			require.Equal(t, int64(7), r7.Sequence)
+
+			// 9. Reopen verifies durability of runs and prune tombstones on disk / database.
+			reopened := openDriverRepo(t, driver, dir)
+			afterReopen, found, err := reopened.Get(ctx, clientID, r7.ID)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, r7.Sequence, afterReopen.Sequence)
+			_, resExpiredAfterReopen, err := reopened.Reserve(ctx, clientID, Run{ID: listed[0].ID, Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 10)
+			require.NoError(t, err)
+			require.Equal(t, ReservationExpired, resExpiredAfterReopen)
 		})
 	}
 }
@@ -189,6 +229,10 @@ func TestAdmissionLegacyMigration(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, found)
 			require.Equal(t, int64(9), gotB.Sequence)
+			// Legacy terminal runs use migration time for terminal_at so old long-running runs are not pruned immediately.
+			pruned, err := r.Prune(ctx, time.Now().UTC().Add(-24*time.Hour), 100)
+			require.NoError(t, err)
+			require.Equal(t, 0, pruned)
 			_, foundA, err := r.Get(ctx, clientID, "run-a")
 			require.NoError(t, err)
 			require.True(t, foundA)
@@ -324,4 +368,55 @@ func TestFileAdmissionInterruptedMigrationResumes(t *testing.T) {
 	_, res, err := fresh.Reserve(ctx, id, Run{ID: "new-c", Status: "pending"}, 2)
 	require.NoError(t, err)
 	require.Equal(t, ReservationFull, res)
+}
+
+func TestFileAdmissionInterruptedPruneCleansPayload(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	r := openDriverRepo(t, "file", dir)
+	_, _, err := r.Reserve(ctx, "sample", Run{ID: "a", Status: "completed"}, 10)
+	require.NoError(t, err)
+	_, err = r.Swap(ctx, "payload_a", -1, map[string]string{"input": "sample"})
+	require.NoError(t, err)
+	require.NoError(t, r.Close(ctx))
+
+	// Simulate an interrupted prune where tombstone exists and run file was removed before payload unlink.
+	acc := filepath.Join(dir, "_consumers", "admission", "sample")
+	require.NoError(t, os.MkdirAll(filepath.Join(acc, "pruned"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(acc, "pruned", "a"), nil, 0600))
+	require.NoError(t, os.Remove(filepath.Join(acc, "runs", "a.json")))
+
+	fresh := openDriverRepo(t, "file", dir)
+	_, err = fresh.Prune(ctx, time.Now().Add(time.Hour), 100)
+	require.NoError(t, err)
+	var payload map[string]string
+	_, err = fresh.Read(ctx, "payload_a", &payload)
+	require.ErrorIs(t, err, ErrNotFound, "retention recovery must remove orphaned payload")
+
+	// Tombstone protection must remain intact after recovery.
+	_, res, err := fresh.Reserve(ctx, "sample", Run{ID: "a", Status: "pending"}, 10)
+	require.NoError(t, err)
+	require.Equal(t, ReservationExpired, res)
+
+	// Cut B: tombstone written before either payload_b.json or runs/b.json was removed.
+	_, _, err = fresh.Reserve(ctx, "sample", Run{ID: "b", Status: "completed"}, 10)
+	require.NoError(t, err)
+	_, err = fresh.Swap(ctx, "payload_b", -1, map[string]string{"input": "b"})
+	require.NoError(t, err)
+	require.NoError(t, fresh.Close(ctx))
+	require.NoError(t, os.WriteFile(filepath.Join(acc, "pruned", "b"), nil, 0600))
+
+	fenced := openDriverRepo(t, "file", dir)
+	_, found, err := fenced.Get(ctx, "sample", "b")
+	require.NoError(t, err)
+	require.False(t, found, "tombstone must fence surviving run file immediately on reopen")
+	_, res, err = fenced.Reserve(ctx, "sample", Run{ID: "b", Status: "pending"}, 10)
+	require.NoError(t, err)
+	require.Equal(t, ReservationExpired, res)
+	_, err = fenced.Prune(ctx, time.Now().Add(time.Hour), 100)
+	require.NoError(t, err)
+	_, err = fenced.Read(ctx, "payload_b", &payload)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, statErr := os.Stat(filepath.Join(acc, "runs", "b.json"))
+	require.True(t, os.IsNotExist(statErr), "interrupted prune must also unlink surviving run file")
 }

@@ -28,8 +28,15 @@ CREATE INDEX IF NOT EXISTS runloom_consumer_admission_runs_seq_idx
 	ON runloom_consumer_admission_runs(client_id, sequence);
 CREATE INDEX IF NOT EXISTS runloom_consumer_admission_runs_stale_idx
 	ON runloom_consumer_admission_runs(client_id, checked_at) WHERE NOT terminal;
+CREATE INDEX IF NOT EXISTS runloom_consumer_admission_terminal_idx
+	ON runloom_consumer_admission_runs(terminal_at) WHERE terminal_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS runloom_consumer_admission_heads_active_idx
 	ON runloom_consumer_admission_heads(reconcile_at) WHERE active > 0;
+CREATE TABLE IF NOT EXISTS runloom_consumer_admission_pruned(
+	client_id TEXT NOT NULL,
+	run_id TEXT NOT NULL,
+	PRIMARY KEY (client_id, run_id)
+);
 CREATE TABLE IF NOT EXISTS runloom_consumer_rate(
 	client_id TEXT PRIMARY KEY,
 	minute BIGINT NOT NULL,
@@ -169,6 +176,14 @@ func (p *pgAdmissions) Reserve(ctx context.Context, clientID string, run Run, li
 			return Run{}, 0, err
 		}
 		return existing, ReservationExisting, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Run{}, 0, err
+	}
+	var prunedMarker int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM runloom_consumer_admission_pruned WHERE client_id=$1 AND run_id=$2`, clientID, run.ID).Scan(&prunedMarker)
+	if err == nil {
+		return Run{}, ReservationExpired, tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Run{}, 0, err
@@ -476,4 +491,66 @@ func (p *pgAdmissions) Hit(ctx context.Context, clientID string, minute int64, l
 		return false, err
 	}
 	return true, nil
+}
+
+func (p *pgAdmissions) Prune(ctx context.Context, before time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT client_id, run_id FROM runloom_consumer_admission_runs WHERE terminal_at IS NOT NULL AND terminal_at < $1 ORDER BY terminal_at ASC LIMIT $2 FOR UPDATE SKIP LOCKED`,
+		before.UTC(), limit,
+	)
+	if err != nil {
+		return 0, err
+	}
+	var clientIDs, runIDs, payloadScopes []string
+	for rows.Next() {
+		var cid, rid string
+		if err := rows.Scan(&cid, &rid); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		clientIDs = append(clientIDs, cid)
+		runIDs = append(runIDs, rid)
+		payloadScopes = append(payloadScopes, "admission/payload_"+rid)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	if len(runIDs) == 0 {
+		return 0, tx.Commit()
+	}
+	// Record prune tombstones atomically before deleting run rows so retried keys never duplicate.
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO runloom_consumer_admission_pruned(client_id, run_id)
+		 SELECT u.client_id, u.run_id FROM unnest($1::text[], $2::text[]) AS u(client_id, run_id)
+		 ON CONFLICT (client_id, run_id) DO NOTHING`,
+		clientIDs, runIDs,
+	); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM runloom_consumer_admission_runs r
+		 USING unnest($1::text[], $2::text[]) AS u(client_id, run_id)
+		 WHERE r.client_id = u.client_id AND r.run_id = u.run_id`,
+		clientIDs, runIDs,
+	); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runloom_entity_records WHERE scope = ANY($1)`, payloadScopes); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runloom_entity_heads WHERE scope = ANY($1)`, payloadScopes); err != nil {
+		return 0, err
+	}
+	return len(runIDs), tx.Commit()
 }

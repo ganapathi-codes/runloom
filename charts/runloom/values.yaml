@@ -350,6 +350,9 @@ workflowSecrets:
 
 consumer:
   audience: runloom-execution
+  # Optional retention window in days for terminal consumer admission records (disabled when null).
+  # When set, must be an integer 1..36500 and at least temporal.retentionDays + 1.
+  runRetentionDays: null
   provisioning:
     # Hosted Auth requires this for organizations as well as service accounts.
     # Guarded local setup provisions it after the initial rollout.

@@ -417,6 +417,8 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 		if run.Fingerprint != fingerprint {
 			return cerror(409, "idempotency_conflict", "This key was already used for a different request.")
 		}
+	case consumer.ReservationExpired:
+		return cerror(409, "idempotency_key_expired", "Idempotency key has expired after retention pruning.")
 	case consumer.ReservationFull:
 		return cerror(429, "concurrency_limit", "Concurrent run quota exceeded.")
 	}

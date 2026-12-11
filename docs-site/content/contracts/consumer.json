@@ -80,7 +80,7 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict, old ambiguous start or ledger capacity",
+            "description": "Idempotency conflict, expired idempotency key after retention pruning, old ambiguous start or workflow retirement",
             "content": {
               "application/json": {
                 "schema": {
@@ -225,7 +225,7 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict, old ambiguous start or ledger capacity",
+            "description": "Idempotency conflict, expired idempotency key after retention pruning, old ambiguous start or workflow retirement",
             "content": {
               "application/json": {
                 "schema": {
@@ -359,7 +359,7 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict, old ambiguous start or ledger capacity",
+            "description": "Idempotency conflict, expired idempotency key after retention pruning, old ambiguous start or workflow retirement",
             "content": {
               "application/json": {
                 "schema": {
@@ -484,7 +484,7 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict, old ambiguous start or ledger capacity",
+            "description": "Idempotency conflict, expired idempotency key after retention pruning, old ambiguous start or workflow retirement",
             "content": {
               "application/json": {
                 "schema": {
@@ -616,7 +616,7 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict, old ambiguous start or ledger capacity",
+            "description": "Idempotency conflict, expired idempotency key after retention pruning, old ambiguous start or workflow retirement",
             "content": {
               "application/json": {
                 "schema": {
@@ -884,7 +884,7 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict, old ambiguous start or ledger capacity",
+            "description": "Idempotency conflict, expired idempotency key after retention pruning, old ambiguous start or workflow retirement",
             "content": {
               "application/json": {
                 "schema": {

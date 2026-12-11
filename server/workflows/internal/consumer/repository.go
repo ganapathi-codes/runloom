@@ -45,6 +45,7 @@ type repository struct {
 	runs       *mongo.Collection
 	heads      *mongo.Collection
 	rates      *mongo.Collection
+	pruned     *mongo.Collection
 	dir        string
 	migrated   sync.Map
 	fileCache  map[string]*fileAccount
@@ -271,6 +272,13 @@ func (r *repository) Hit(ctx context.Context, clientID string, minute int64, lim
 		return false, err
 	}
 	return r.admissions.Hit(ctx, clientID, minute, limit)
+}
+
+func (r *repository) Prune(ctx context.Context, before time.Time, limit int) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.admissions.Prune(ctx, before, limit)
 }
 
 func (r *repository) Close(ctx context.Context) error {

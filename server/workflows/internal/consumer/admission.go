@@ -16,6 +16,7 @@ const (
 	ReservationCreated Reservation = iota + 1
 	ReservationExisting
 	ReservationFull
+	ReservationExpired
 )
 
 // Admissions persists per-run consumer admission records, per-account active
@@ -32,6 +33,7 @@ type Admissions interface {
 	ActiveClients(ctx context.Context, limit int) ([]string, error)
 	Claim(ctx context.Context, clientID string, every time.Duration) (bool, error)
 	Hit(ctx context.Context, clientID string, minute int64, limit int) (bool, error)
+	Prune(ctx context.Context, before time.Time, limit int) (int, error)
 }
 
 func ValidKey(id string) bool {

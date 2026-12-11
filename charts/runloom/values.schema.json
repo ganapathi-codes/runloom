@@ -354,6 +354,11 @@
           "type": "string",
           "minLength": 1
         },
+        "runRetentionDays": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 36500
+        },
         "provisioning": {
           "type": "object",
           "properties": {

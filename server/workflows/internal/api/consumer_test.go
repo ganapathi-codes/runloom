@@ -1157,3 +1157,49 @@ func TestConsumerReleaseRaceDoesNotLeaveOrphanPayload(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "FRESH", stored.Input["name"])
 }
+
+func TestConsumerRetentionPruneAndTombstoneExpiry(t *testing.T) {
+	f := newConsumerFixture(t)
+	a := f.account()
+
+	// 1. Start a run, settle it via background reconcile, prune it, and verify 409 idempotency_key_expired.
+	w := f.call("POST", "/api/v1/runs", a.ClientID, "prunable-key-1", startBody())
+	require.Equal(t, 202, w.Code, w.Body.String())
+	id1 := responseID(t, w)
+	f.c.mu.Lock()
+	f.c.runs[id1] = enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	f.c.mu.Unlock()
+	f.g.ReconcileActiveAccounts(context.Background())
+
+	pruned, err := f.g.ConsumerStore.Prune(context.Background(), time.Now().UTC().Add(time.Minute), 100)
+	require.NoError(t, err)
+	require.Equal(t, 1, pruned)
+
+	var payload model.RunInput
+	_, err = f.g.ConsumerStore.Read(context.Background(), "payload_"+id1, &payload)
+	require.ErrorIs(t, err, consumer.ErrNotFound)
+	require.Equal(t, 404, f.call("GET", "/api/v1/runs/"+id1, a.ClientID, "", nil).Code)
+
+	retry := f.call("POST", "/api/v1/runs", a.ClientID, "prunable-key-1", startBody())
+	require.Equal(t, 409, retry.Code, retry.Body.String())
+	require.Contains(t, retry.Body.String(), "idempotency_key_expired")
+	require.Equal(t, 1, f.c.starts)
+
+	// 2. A pruned legacy terminal run that has no team Runs record must still return 409 idempotency_key_expired via tombstone.
+	legacyKey := "legacy-no-run-record-key"
+	legacyID := f.team + "-consumer-" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(a.ClientID+":"+hashValue(legacyKey))).String()
+	_, res, err := f.g.ConsumerStore.Reserve(context.Background(), a.ClientID, consumer.Run{
+		ID: legacyID, KeyHash: hashValue(legacyKey), Fingerprint: hashValue(map[string]any{"definition_id": "main", "version": 1}),
+		DefinitionID: "main", Version: 1, Status: "completed", TemporalRunID: "tr-legacy",
+	}, a.MaxConcurrentRuns)
+	require.NoError(t, err)
+	require.Equal(t, consumer.ReservationCreated, res)
+	prunedLegacy, err := f.g.ConsumerStore.Prune(context.Background(), time.Now().UTC().Add(time.Minute), 100)
+	require.NoError(t, err)
+	require.Equal(t, 1, prunedLegacy)
+
+	retryLegacy := f.call("POST", "/api/v1/runs", a.ClientID, legacyKey, startBody())
+	require.Equal(t, 409, retryLegacy.Code, retryLegacy.Body.String())
+	require.Contains(t, retryLegacy.Body.String(), "idempotency_key_expired")
+	require.Equal(t, 1, f.c.starts)
+}
