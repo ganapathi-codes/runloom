@@ -151,3 +151,98 @@ func TestFileReferenceFlowsBetweenSteps(t *testing.T) {
 	require.NoError(t, legacy.GetWorkflowError())
 	require.FileExists(t, filepath.Join(dir, "copy.csv"))
 }
+
+func TestRunExpressionsRootNestedChildTestAndSignalHandler(t *testing.T) {
+	grandchild, err := definition.Normalize(model.Definition{
+		SchemaVersion: "1.0", Kind: "child", ID: "grandchild", Name: "Grandchild", Version: 1,
+		Steps: []model.Step{{ID: "done", Type: "end", With: map[string]any{"id": "${run.id}", "root_id": "${run.root_id}"}}},
+	})
+	require.NoError(t, err)
+	child, err := definition.Normalize(model.Definition{
+		SchemaVersion: "1.0", Kind: "child", ID: "child", Name: "Child", Version: 1,
+		Steps: []model.Step{
+			{ID: "call-grandchild", Type: "subworkflow", DefinitionID: "grandchild", Version: 1},
+			{ID: "done", Type: "end", With: map[string]any{"id": "${run.id}", "root_id": "${run.root_id}", "grandchild": "${steps.call-grandchild.output}"}},
+		},
+	})
+	require.NoError(t, err)
+	rootDef, err := definition.Normalize(model.Definition{
+		SchemaVersion: "1.0", ID: "root-run", Name: "Root", Version: 1,
+		SignalHandlers: []model.SignalHandler{{
+			ID: "on-ping", SignalName: "ping",
+			Steps: []model.Step{{ID: "sig-end", Type: "end", With: map[string]any{"id": "${run.id}", "root_id": "${run.root_id}"}}},
+		}},
+		Steps: []model.Step{
+			{ID: "call-child", Type: "subworkflow", DefinitionID: "child", Version: 1},
+			{ID: "par", Type: "parallel", Branches: []model.Branch{
+				{ID: "b1", Steps: []model.Step{{ID: "t1", Type: "transform", Data: &model.DataOperation{Operation: "map", Source: map[string]any{"x": 1}, Fields: []model.FieldMapping{{Name: "run", Value: "${run.id}"}}}}}},
+				{ID: "b2", Steps: []model.Step{{ID: "t2", Type: "transform", Data: &model.DataOperation{Operation: "map", Source: map[string]any{"x": 1}, Fields: []model.FieldMapping{{Name: "root", Value: "${run.root_id}"}}}}}},
+			}},
+			{ID: "fe", Type: "foreach", ForEach: &model.ForEach{Items: []any{"a"}, Concurrency: 1, Output: "${run.id}:${run.root_id}"},
+				Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "w", Type: "wait", Seconds: 1}}}}},
+			{ID: "done", Type: "end", With: map[string]any{
+				"id": "${run.id}", "root_id": "${run.root_id}",
+				"child": "${steps.call-child.output}", "par1": "${steps.t1.output.run}", "par2": "${steps.t2.output.root}", "fe": "${steps.fe.output}",
+			}},
+		},
+	})
+	require.NoError(t, err)
+
+	suite := testsuite.WorkflowTestSuite{}
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(RunloomWorkflow)
+	env.RegisterActivityWithOptions(func(context.Context, model.RunInput) error { return nil }, activity.RegisterOptions{Name: "runloom.internal.record_run"})
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow("ping", map[string]any{"payload": map[string]any{"ok": true}})
+	}, 0)
+	env.ExecuteWorkflow(RunloomWorkflow, model.RunInput{
+		TeamID:     "team-1",
+		Definition: rootDef,
+		Definitions: map[string]model.Definition{
+			definition.DefinitionKey("child", 1):      child,
+			definition.DefinitionKey("grandchild", 1): grandchild,
+		},
+	})
+	require.NoError(t, env.GetWorkflowError())
+	var result model.RunResult
+	require.NoError(t, env.GetWorkflowResult(&result))
+	out := result.Output.(map[string]any)
+	rootID := out["id"].(string)
+	require.NotEmpty(t, rootID)
+	require.Equal(t, rootID, out["root_id"])
+	require.Equal(t, rootID, out["par1"])
+	require.Equal(t, rootID, out["par2"])
+	require.Equal(t, []any{rootID + ":" + rootID}, out["fe"])
+
+	childOut := out["child"].(map[string]any)
+	require.NotEqual(t, rootID, childOut["id"])
+	require.Equal(t, rootID, childOut["root_id"])
+	grandOut := childOut["grandchild"].(map[string]any)
+	require.NotEqual(t, rootID, grandOut["id"])
+	require.NotEqual(t, childOut["id"], grandOut["id"])
+	require.Equal(t, rootID, grandOut["root_id"])
+
+	sigOut := result.SignalHandlers["ping"].Output.(map[string]any)
+	require.Equal(t, rootID, sigOut["id"])
+	require.Equal(t, rootID, sigOut["root_id"])
+
+	for _, tc := range []struct {
+		name string
+		fn   any
+		def  model.Definition
+	}{
+		{"child_test", RunloomChildTestWorkflow, grandchild},
+		{"draft_test", RunloomDraftTestWorkflow, model.Definition{SchemaVersion: "1.0", Kind: "main", ID: "draft-1", Name: "Draft", Version: 0, Steps: grandchild.Steps}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := suite.NewTestWorkflowEnvironment()
+			e.ExecuteWorkflow(tc.fn, model.RunInput{Definition: tc.def})
+			require.NoError(t, e.GetWorkflowError())
+			var r model.RunResult
+			require.NoError(t, e.GetWorkflowResult(&r))
+			m := r.Output.(map[string]any)
+			require.NotEmpty(t, m["id"])
+			require.Equal(t, m["id"], m["root_id"])
+		})
+	}
+}

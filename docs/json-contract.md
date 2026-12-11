@@ -13,6 +13,7 @@ Strings can refer to run data with `${...}` placeholders. A string containing on
 1. `${input.employee.name}` reads workflow input.
 2. `${steps.prepare.output.message}` reads an earlier step output.
 3. `${steps.manager-approval.output.approved}` reads an approval decision.
+4. `${run.id}` reads the active workflow run identifier, and `${run.root_id}` reads the top-level root workflow run identifier (equal to `${run.id}` on root runs, child tests, and draft tests, and preserved across nested child subworkflows and signal handlers).
 
 Missing paths fail the run instead of silently producing empty values. Within a parallel branch, references may use inputs, pre-existing steps, and earlier steps in the same branch. They cannot depend on sibling branches.
 

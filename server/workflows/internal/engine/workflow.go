@@ -27,6 +27,7 @@ type interpreter struct {
 	handlerProc    *signalHandlers
 	scope          string
 	budgetPauses   map[string]model.PauseGate
+	run            map[string]any
 	ended          bool
 	endOutput      any
 	input          model.RunInput
@@ -73,6 +74,20 @@ func RunloomDraftTestWorkflow(ctx workflow.Context, input model.RunInput) (model
 	input.IsTest, input.Source = true, "draft_test"
 	input.ParentWorkflowID, input.ScheduleID = "", ""
 	return runWorkflow(ctx, input)
+}
+
+func runReference(ctx workflow.Context, input model.RunInput) map[string]any {
+	info := workflow.GetInfo(ctx)
+	id := info.WorkflowExecution.ID
+	rootID := id
+	if info.RootWorkflowExecution != nil && info.RootWorkflowExecution.ID != "" {
+		rootID = info.RootWorkflowExecution.ID
+	} else if info.ParentWorkflowExecution != nil && input.Metadata != nil && input.Metadata.RootExecutionID != "" {
+		rootID = input.Metadata.RootExecutionID
+	} else if info.ParentWorkflowExecution != nil && info.ParentWorkflowExecution.ID != "" {
+		rootID = info.ParentWorkflowExecution.ID
+	}
+	return map[string]any{"id": id, "root_id": rootID}
 }
 
 func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunResult, runErr error) {
@@ -189,6 +204,10 @@ func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunRe
 		}
 		input.ScheduledEnvironment = nil
 	}
+	var runRef map[string]any
+	if workflow.GetVersion(ctx, "run-context-expressions", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		runRef = runReference(ctx, input)
+	}
 	runner := &interpreter{
 		reviewDrafts:   map[string]model.ReviewDraft{},
 		reviewFiles:    map[string]claimedFile{},
@@ -197,6 +216,7 @@ func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunRe
 		reviewSequence: new(uint64),
 		trace:          trace,
 		budgetPauses:   budgetPauses,
+		run:            runRef,
 		input:          input,
 		state:          state,
 		approvals:      map[string]model.ApprovalDecision{},
@@ -288,7 +308,7 @@ func runWorkflow(ctx workflow.Context, input model.RunInput) (result model.RunRe
 			return result, err
 		}
 	}
-	context := definition.Context{Env: input.Env, Input: input.Input, Steps: map[string]any{}}
+	context := definition.Context{Env: input.Env, Run: runner.run, Input: input.Input, Steps: map[string]any{}}
 	if runner.handlerProc != nil {
 		if err := workflow.Await(ctx, func() bool { return runner.handlerProc.ready }); err != nil {
 			return result, err
@@ -1034,7 +1054,7 @@ func (r *interpreter) executeParallel(ctx workflow.Context, step model.Step, val
 			for key, value := range values.Steps {
 				localSteps[key] = value
 			}
-			local := definition.Context{Failure: values.Failure, Env: values.Env, Input: values.Input, Signal: values.Signal, Steps: localSteps, Decision: values.Decision, Loop: values.Loop}
+			local := definition.Context{Failure: values.Failure, Env: values.Env, Run: values.Run, Input: values.Input, Signal: values.Signal, Steps: localSteps, Decision: values.Decision, Loop: values.Loop}
 			branchRunner := *r
 			branchRunner.handlerRoot = false
 			err := branchRunner.executeSteps(branchCtx, branch.Steps, &local, false)

@@ -40,3 +40,24 @@ func TestEvaluateNumericAndExists(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, matched)
 }
+
+func TestContextIncludesRunMetadataWhenPresent(t *testing.T) {
+	empty := Context{Input: map[string]any{}, Steps: map[string]any{}}.Value()
+	_, present := empty["run"]
+	require.False(t, present)
+
+	ctx := Context{
+		Input: map[string]any{},
+		Steps: map[string]any{},
+		Run:   map[string]any{"id": "child-1", "root_id": "root-1"},
+	}.Value()
+	id, err := Resolve("${run.id}", ctx)
+	require.NoError(t, err)
+	require.Equal(t, "child-1", id)
+	rootID, err := Resolve("${run.root_id}", ctx)
+	require.NoError(t, err)
+	require.Equal(t, "root-1", rootID)
+	combined, err := Resolve("run=${run.id}/root=${run.root_id}", ctx)
+	require.NoError(t, err)
+	require.Equal(t, "run=child-1/root=root-1", combined)
+}

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/itsneel/runloom/workflows/internal/model"
+	"github.com/itsneel/runloom/workflows/internal/prompts"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,5 +46,34 @@ func TestRecoveryVariableScope(t *testing.T) {
 			require.False(t, paths["steps.first.output"].Optional)
 			require.NotContains(t, paths, "steps.notify.output")
 		}
+		require.Equal(t, "string", paths["run.id"].Type)
+		require.False(t, paths["run.id"].Optional)
+		require.Equal(t, "string", paths["run.root_id"].Type)
+		require.False(t, paths["run.root_id"].Optional)
 	}
+}
+
+func TestRunVariableHintsAndPromptMappings(t *testing.T) {
+	tmpl := &prompts.Template{
+		Text: "Run ${vars.run_id} / ${vars.root_id}",
+		Variables: []prompts.Variable{
+			{Name: "run_id", Type: "string", Required: true},
+			{Name: "root_id", Type: "string", Required: true},
+		},
+	}
+	valid := model.Definition{
+		SchemaVersion: "1.0", ID: "trace-prompt", Name: "Trace",
+		Steps: []model.Step{{
+			ID: "ask", Type: "llm", Model: "gpt-test", PromptTemplate: tmpl,
+			PromptInputs: map[string]any{"run_id": "${run.id}", "root_id": "${run.root_id}"},
+		}},
+	}
+	require.NoError(t, ValidatePromptMappings(valid))
+
+	invalid := valid
+	invalid.Steps = []model.Step{{
+		ID: "ask", Type: "llm", Model: "gpt-test", PromptTemplate: tmpl,
+		PromptInputs: map[string]any{"run_id": "${run.unknown}", "root_id": "${run.root_id}"},
+	}}
+	require.ErrorContains(t, ValidatePromptMappings(invalid), "unavailable prompt input reference run.unknown")
 }
