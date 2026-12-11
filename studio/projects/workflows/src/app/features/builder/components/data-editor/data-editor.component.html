@@ -15,8 +15,9 @@
       <label>Items<input aria-label="For Each items" [ngModel]="display(loop.items)" (ngModelChange)="loop.items = value($event); changed.emit()" /></label>
       <label>Concurrent items<input aria-label="For Each concurrency" type="number" min="1" max="10" [(ngModel)]="loop.concurrency" (ngModelChange)="changed.emit()" /></label>
       <label>Result per item<input aria-label="For Each result" [ngModel]="display(loop.output)" (ngModelChange)="loop.output = value($event); changed.emit()" /></label>
+      <label class="check"><input type="checkbox" aria-label="Continue other items on error" [checked]="!!step.continue_on_error" (change)="setContinueOnError($any($event.target).checked)" />Continue other items on error</label>
       <button type="button" (click)="addBodyNode.emit()">Add node to loop body</button>
-      <p>Use <code>$&#123;loop.item&#125;</code> and <code>$&#123;loop.index&#125;</code> inside the body. Results retain input order. Up to 100 items and 1,000 body-node executions. A failed item stops the loop; completed external actions are not undone. Nested loops and End are not allowed inside the body.</p>
+      <p>Use <code>$&#123;loop.item&#125;</code> and <code>$&#123;loop.index&#125;</code> inside the body. Results retain input order. Up to 100 items and 1,000 body-node executions. By default, a failed item stops the loop; enable Continue other items on error to return per-item status envelopes. Completed external actions are not undone. Nested loops and End are not allowed inside the body.</p>
     </ng-container>
   </ng-container>
   <ng-template #dataFields>

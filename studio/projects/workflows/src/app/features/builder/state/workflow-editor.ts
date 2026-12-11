@@ -364,6 +364,13 @@ export class WorkflowEditor {
     this.context.markChanged();
   }
 
+  setContinueOnError(step: WorkflowStep, enabled: boolean): void {
+    if (!this.context.canEditWorkflow) return;
+    if (enabled) step.continue_on_error = true;
+    else delete step.continue_on_error;
+    this.context.markChanged();
+  }
+
   renameBranch(step: WorkflowStep, index: number, value: string): void {
     if (!this.context.canEditWorkflow || !step.branches) return;
     step.branches[index].id = availableID(

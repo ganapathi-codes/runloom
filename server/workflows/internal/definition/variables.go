@@ -74,7 +74,7 @@ func VariableHints(d model.Definition, target string) ([]VariableHint, error) {
 			if s.Type == "parallel" {
 				prior := append([]VariableHint{}, visible...)
 				for _, b := range s.Branches {
-					after := walk(b.Steps, prior, optional)
+					after := walk(b.Steps, prior, optional || s.ContinueOnError)
 					visible = append(visible, after[len(prior):]...)
 				}
 			}
@@ -173,8 +173,55 @@ func StepOutputSchema(s model.Step) map[string]any {
 		fields = map[string]string{"completed": "boolean"}
 	case "repeat":
 		fields = map[string]string{"iterations": "integer", "result": "unknown"}
-	case "foreach", "merge":
+	case "foreach":
+		if s.ContinueOnError {
+			return map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"status": map[string]any{"type": "string"},
+						"output": map[string]any{"type": "unknown"},
+						"error": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"type": map[string]any{"type": "string"},
+							},
+							"required": []string{"type"},
+						},
+					},
+					"required": []string{"status"},
+				},
+			}
+		}
 		return map[string]any{"type": "array"}
+	case "merge":
+		return map[string]any{"type": "array"}
+	case "parallel":
+		if s.ContinueOnError {
+			branches := map[string]any{}
+			req := make([]string, 0, len(s.Branches))
+			for _, b := range s.Branches {
+				branches[b.ID] = map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"status": map[string]any{"type": "string"},
+						"steps":  map[string]any{"type": "array"},
+						"error": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"type": map[string]any{"type": "string"},
+							},
+							"required": []string{"type"},
+						},
+					},
+					"required": []string{"status", "steps"},
+				}
+				req = append(req, b.ID)
+			}
+			return map[string]any{"type": "object", "properties": branches, "required": req}
+		}
+		return map[string]any{}
 	case "collection":
 		if s.Data != nil && s.Data.Operation == "count" {
 			return map[string]any{"type": "object", "properties": map[string]any{"count": map[string]any{"type": "integer"}}, "required": []string{"count"}}

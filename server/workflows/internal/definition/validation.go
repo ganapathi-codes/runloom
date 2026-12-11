@@ -235,6 +235,9 @@ func normalizeStep(step model.Step, index, length int, seen, seenSignals map[str
 	if step.Type != "approval" && (step.ReviewDeadline != nil || step.ReviewForm != nil || step.ReviewUpload != nil || len(step.ReviewFields) > 0 || step.ReviewGroup != "" || step.ReviewEvidence != "") {
 		return step, fmt.Errorf("%s review routing is supported only on approval", stepPath)
 	}
+	if step.ContinueOnError && step.Type != "parallel" && step.Type != "foreach" {
+		return step, fmt.Errorf("%s.continue_on_error is supported only on parallel and foreach", stepPath)
+	}
 	if len(step.Name) > 120 {
 		return step, fmt.Errorf("%s.name is invalid", stepPath)
 	}

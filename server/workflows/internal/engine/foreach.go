@@ -10,9 +10,10 @@ import (
 )
 
 type iterationResult struct {
-	index int
-	value any
-	err   error
+	index    int
+	value    any
+	err      error
+	fatalErr error
 }
 
 func (r *interpreter) executeForEach(ctx workflow.Context, step model.Step, values *definition.Context) (any, error) {
@@ -64,19 +65,36 @@ func (r *interpreter) executeForEach(ctx workflow.Context, step model.Step, valu
 				runner.scope = fmt.Sprintf("%s/iteration/%d", base, index)
 				err := runner.executeSteps(childCtx, step.Branches[0].Steps, &local, false)
 				var result any
+				var fatalErr error
 				if err == nil {
-					result, err = definition.Resolve(config.Output, local.Value())
+					result, fatalErr = definition.Resolve(config.Output, local.Value())
 				}
-				if err == nil {
-					result, err = definition.DataResultBound(result)
+				if err == nil && fatalErr == nil {
+					result, fatalErr = definition.DataResultBound(result)
 				}
-				results.Send(ctx, iterationResult{index, result, err})
+				results.Send(ctx, iterationResult{index, result, err, fatalErr})
 			})
 		}
 		var failure error
+		var fatalFailure error
 		for index := start; index < end; index++ {
 			var result iterationResult
 			results.Receive(ctx, &result)
+			if result.fatalErr != nil {
+				if fatalFailure == nil {
+					fatalFailure = result.fatalErr
+					cancel()
+				}
+				continue
+			}
+			if step.ContinueOnError {
+				if result.err != nil {
+					out[result.index] = map[string]any{"status": "failed", "error": classifyStepError(result.err)}
+				} else {
+					out[result.index] = map[string]any{"status": "completed", "output": result.value}
+				}
+				continue
+			}
 			if result.err != nil && failure == nil {
 				failure = result.err
 				cancel()
@@ -84,7 +102,14 @@ func (r *interpreter) executeForEach(ctx workflow.Context, step model.Step, valu
 			out[result.index] = result.value
 		}
 		cancel()
-		if failure != nil {
+		if fatalFailure != nil {
+			return nil, fatalFailure
+		}
+		if step.ContinueOnError {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		} else if failure != nil {
 			return nil, failure
 		}
 		// Abort before starting another batch if collected output exceeds limits.

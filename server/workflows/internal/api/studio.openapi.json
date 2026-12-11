@@ -18683,6 +18683,10 @@
               "output_schema": {
                 "type": "object"
               },
+              "continue_on_error": {
+                "type": "boolean",
+                "description": "When true, an item failure records a failed item envelope instead of cancelling sibling items."
+              },
               "foreach": {
                 "type": "object",
                 "additionalProperties": false,
@@ -20108,6 +20112,10 @@
               "output_schema": {
                 "type": "object",
                 "description": "Validates the entire node output at runtime before downstream nodes execute."
+              },
+              "continue_on_error": {
+                "type": "boolean",
+                "description": "When true, a branch failure records a failed branch entry instead of cancelling sibling branches."
               }
             }
           },

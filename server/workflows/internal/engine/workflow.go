@@ -1073,14 +1073,17 @@ func (r *interpreter) executeParallel(ctx workflow.Context, step model.Step, val
 		var outcome branchOutcome
 		results.Receive(ctx, &outcome)
 		outcomes = append(outcomes, outcome)
-		if outcome.Err != nil {
+		if outcome.Err != nil && !step.ContinueOnError {
 			cancel()
 		}
+	}
+	if step.ContinueOnError && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	sort.Slice(outcomes, func(i, j int) bool { return outcomes[i].Index < outcomes[j].Index })
 	summary := map[string]any{}
 	for _, outcome := range outcomes {
-		if outcome.Err != nil {
+		if outcome.Err != nil && !step.ContinueOnError {
 			return nil, outcome.Err
 		}
 		keys := make([]string, 0, len(outcome.Steps))
@@ -1091,6 +1094,15 @@ func (r *interpreter) executeParallel(ctx workflow.Context, step model.Step, val
 		sort.Strings(keys)
 		for _, key := range keys {
 			values.Steps[key] = outcome.Steps[key]
+		}
+		if step.ContinueOnError {
+			entry := map[string]any{"status": "completed", "steps": keys}
+			if outcome.Err != nil {
+				entry["status"] = "failed"
+				entry["error"] = classifyStepError(outcome.Err)
+			}
+			summary[outcome.ID] = entry
+			continue
 		}
 		summary[outcome.ID] = map[string]any{"steps": keys}
 	}

@@ -1461,6 +1461,15 @@
                       All paths start together. The join waits for every path before continuing. Add
                       nodes using + on each canvas path, or the controls below.
                     </p>
+                    <label class="field"
+                      ><input
+                        type="checkbox"
+                        aria-label="Continue other paths on error"
+                        [checked]="!!step.continue_on_error"
+                        (change)="editor.setContinueOnError(step, $any($event.target).checked)"
+                      />
+                      <span>Continue other paths on error</span></label
+                    >
                     <section *ngFor="let branch of step.branches; let i = index">
                       <label class="field"
                         ><span>Path ID</span

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+	"unicode/utf8"
 
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"go.temporal.io/sdk/temporal"
@@ -71,8 +72,71 @@ func (r *interpreter) finishNode(ctx workflow.Context, n *model.NodeExecution, o
 	if temporal.IsCanceledError(err) || errors.Is(err, workflow.ErrCanceled) {
 		n.Status = "cancelled"
 	}
-	n.Error = err.Error()
-	if len(n.Error) > 512 {
-		n.Error = n.Error[:512] + "…"
+	n.Error = truncateErrorMessage(err)
+}
+
+func truncateErrorMessage(err error) string {
+	message := err.Error()
+	if len(message) <= 512 {
+		return message
 	}
+	cut := 512
+	for cut > 0 && !utf8.RuneStart(message[cut]) {
+		cut--
+	}
+	return message[:cut] + "…"
+}
+
+var reflectedInternalErrorTypes = map[string]bool{
+	"Error":          true,
+	"OpError":        true,
+	"PgError":        true,
+	"CommandError":   true,
+	"DNSError":       true,
+	"SyscallError":   true,
+	"PathError":      true,
+	"AddrError":      true,
+	"WriteException": true,
+}
+
+func isPublicErrorType(typ string) bool {
+	if len(typ) == 0 || typ[0] < 'A' || typ[0] > 'Z' || reflectedInternalErrorTypes[typ] {
+		return false
+	}
+	for i := 1; i < len(typ); i++ {
+		c := typ[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func classifyStepError(err error) map[string]any {
+	kind := "StepFailed"
+	// Walk outermost to innermost so an outer TimeoutError or CanceledError takes
+	// precedence over an inner ApplicationError from an earlier retry attempt.
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		if cur == workflow.ErrCanceled {
+			return map[string]any{"type": "Cancelled"}
+		}
+		switch typed := cur.(type) {
+		case *temporal.CanceledError:
+			return map[string]any{"type": "Cancelled"}
+		case *temporal.TimeoutError:
+			return map[string]any{"type": "Timeout"}
+		case *temporal.TerminatedError:
+			return map[string]any{"type": "Terminated"}
+		case *temporal.PanicError, *temporal.ServerError, *temporal.NamespaceNotFoundError,
+			*temporal.UnknownExternalWorkflowExecutionError, *temporal.ChildWorkflowExecutionAlreadyStartedError,
+			*temporal.NexusOperationError, *temporal.QueryRejectedError:
+			return map[string]any{"type": kind}
+		case *temporal.ApplicationError:
+			if isPublicErrorType(typed.Type()) {
+				kind = typed.Type()
+			}
+			return map[string]any{"type": kind}
+		}
+	}
+	return map[string]any{"type": kind}
 }
