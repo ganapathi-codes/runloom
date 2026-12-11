@@ -516,8 +516,10 @@ export class WorkflowEditor {
     const h = this.selectedStep?.http;
     if (!h) return;
     h.secret_headers ??= {};
-    if (name) h.secret_headers['Authorization'] = { secret: name, prefix: 'Bearer ' };
-    else delete h.secret_headers['Authorization'];
+    if (name) {
+      const existing = h.secret_headers['Authorization'];
+      h.secret_headers['Authorization'] = { ...(existing ?? {}), secret: name, prefix: existing?.prefix ?? 'Bearer ' };
+    } else delete h.secret_headers['Authorization'];
     this.context.markChanged();
   }
 

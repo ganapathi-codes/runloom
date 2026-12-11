@@ -28,7 +28,6 @@ var keyPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,200}$`)
 type Repository interface {
 	Read(context.Context, string, any) (int64, error)
 	Swap(context.Context, string, int64, any) (bool, error)
-	Delete(context.Context, string) error
 	Admissions
 	Close(context.Context) error
 }
@@ -47,10 +46,6 @@ type repository struct {
 	dir          string
 	fileAccounts map[string]*fileAccount
 	migrated     sync.Map
-}
-
-func unmarshalLegacy(aad string, raw []byte, v any) error {
-	return protection.Unmarshal(aad, raw, v)
 }
 
 func Open(ctx context.Context, driver, url, database, dir string) (Repository, error) {
@@ -219,40 +214,6 @@ func (r *repository) Swap(ctx context.Context, key string, revision int64, v any
 	err = directory.Sync()
 	return err == nil, err
 }
-func (r *repository) Delete(ctx context.Context, key string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := validKey(key); err != nil {
-		return err
-	}
-	if r.db != nil {
-		tx, err := r.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		scope := "admission/" + key
-		if _, err := tx.ExecContext(ctx, `DELETE FROM runloom_entity_records WHERE scope=$1`, scope); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM runloom_entity_heads WHERE scope=$1`, scope); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-	if r.mongo != nil {
-		_, err := r.collection.DeleteMany(ctx, bson.M{"scope": key})
-		return err
-	}
-	fileMu.Lock()
-	defer fileMu.Unlock()
-	err := os.Remove(filepath.Join(r.dir, key+".json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
 
 func (r *repository) Get(ctx context.Context, clientID, runID string) (Run, bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -383,7 +344,7 @@ func (r *repository) List(ctx context.Context, clientID string, afterSeq int64, 
 	return r.listFile(ctx, clientID, afterSeq, limit)
 }
 
-func (r *repository) Claim(ctx context.Context, clientID, kind string, every time.Duration) (bool, error) {
+func (r *repository) Claim(ctx context.Context, clientID string, every time.Duration) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

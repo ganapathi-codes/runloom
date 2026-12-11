@@ -124,17 +124,17 @@ func TestAdmissionConformance(t *testing.T) {
 			require.NotEqual(t, stale1[0].ID, stale2[0].ID)
 
 			// 6. Claim throttles reconcile across calls.
-			claimed, err := r.Claim(ctx, clientID, "reconcile", time.Hour)
+			claimed, err := r.Claim(ctx, clientID, time.Hour)
 			require.NoError(t, err)
 			require.True(t, claimed)
-			claimed, err = r.Claim(ctx, clientID, "reconcile", time.Hour)
+			claimed, err = r.Claim(ctx, clientID, time.Hour)
 			require.NoError(t, err)
 			require.False(t, claimed)
-			claimed, err = r.Claim(ctx, clientID, "reconcile", 0)
+			claimed, err = r.Claim(ctx, clientID, 0)
 			require.NoError(t, err)
 			require.True(t, claimed)
 
-			// 7. Hit enforces rate limit atomically and resets on a new minute.
+			// 7. Hit enforces rate limit atomically, rejects older skewed minutes, and resets on a newer minute.
 			const minute int64 = 123456
 			var allowed atomic.Int32
 			for i := 0; i < 12; i++ {
@@ -150,6 +150,9 @@ func TestAdmissionConformance(t *testing.T) {
 			}
 			wg.Wait()
 			require.Equal(t, int32(5), allowed.Load())
+			ok, err = r.Hit(ctx, clientID, minute-1, 5)
+			require.NoError(t, err)
+			require.False(t, ok)
 			ok, err = r.Hit(ctx, clientID, minute+1, 5)
 			require.NoError(t, err)
 			require.True(t, ok)
@@ -207,32 +210,66 @@ func TestAdmissionLegacyMigration(t *testing.T) {
 			legacy := NewLedger()
 			legacy.Runs["run-a"] = Run{ID: "run-a", Fingerprint: "fp-a", DefinitionID: "main", Version: 1, Sequence: 3, Status: "completed", CreatedAt: time.Now().UTC().Add(-2 * time.Hour)}
 			legacy.Runs["run-b"] = Run{ID: "run-b", Fingerprint: "fp-b", DefinitionID: "main", Version: 1, Sequence: 9, Status: "running", TemporalRunID: "tr-b", CreatedAt: time.Now().UTC().Add(-time.Hour)}
+			legacy.Runs["run-dup"] = Run{ID: "run-dup", Fingerprint: "fp-dup", DefinitionID: "main", Version: 1, Sequence: 9, Status: "completed", CreatedAt: time.Now().UTC().Add(-time.Hour)}
 			ok, err := r.Swap(ctx, "ledger_"+clientID, -1, legacy)
 			require.NoError(t, err)
 			require.True(t, ok)
 
-			// First admission call migrates lazily.
+			// First admission call migrates lazily and renumbers duplicate legacy sequences.
 			gotB, found, err := r.Get(ctx, clientID, "run-b")
 			require.NoError(t, err)
 			require.True(t, found)
 			require.Equal(t, int64(9), gotB.Sequence)
+			gotDup, found, err := r.Get(ctx, clientID, "run-dup")
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, int64(10), gotDup.Sequence)
 
 			// Limit of 1 rejects a new active run because run-b is active.
 			_, res, err := r.Reserve(ctx, clientID, Run{ID: "run-c", Fingerprint: "fp-c", DefinitionID: "main", Version: 1, Status: "pending"}, 1)
 			require.NoError(t, err)
 			require.Equal(t, ReservationFull, res)
 
-			// Limit of 2 admits run-c with sequence 10 (max legacy seq + 1).
+			// Limit of 2 admits run-c with sequence 11 (strictly greater than migrated max 10).
 			gotC, res, err := r.Reserve(ctx, clientID, Run{ID: "run-c", Fingerprint: "fp-c", DefinitionID: "main", Version: 1, Status: "pending"}, 2)
 			require.NoError(t, err)
 			require.Equal(t, ReservationCreated, res)
-			require.Equal(t, int64(10), gotC.Sequence)
+			require.Equal(t, int64(11), gotC.Sequence)
 
-			// Listing preserves original order 3, 9, 10.
+			// Listing preserves original order 3, 9, 10, 11.
 			rows, err := r.List(ctx, clientID, 0, 10)
 			require.NoError(t, err)
-			require.Len(t, rows, 3)
-			require.Equal(t, []int64{3, 9, 10}, []int64{rows[0].Sequence, rows[1].Sequence, rows[2].Sequence})
+			require.Len(t, rows, 4)
+			require.Equal(t, []int64{3, 9, 10, 11}, []int64{rows[0].Sequence, rows[1].Sequence, rows[2].Sequence, rows[3].Sequence})
 		})
 	}
+}
+
+func TestFileAdmissionHeadCrashRecovery(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	r := openDriverRepo(t, "file", dir)
+	clientID := "crash-client"
+	_, res, err := r.Reserve(ctx, clientID, Run{ID: "run-1", Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 5)
+	require.NoError(t, err)
+	require.Equal(t, ReservationCreated, res)
+	_, res, err = r.Reserve(ctx, clientID, Run{ID: "run-2", Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 5)
+	require.NoError(t, err)
+	require.Equal(t, ReservationCreated, res)
+	require.NoError(t, r.Close(ctx))
+
+	// Corrupt head.json to simulate a crash before updating active/next_sequence.
+	headPath := dir + "/_consumers/admission/" + clientID + "/head.json"
+	require.NoError(t, os.WriteFile(headPath, []byte(`{"active":0,"next_sequence":1}`), 0600))
+
+	reopened := openDriverRepo(t, "file", dir)
+	// Active must be rebuilt to 2, so limit 2 returns Full.
+	_, res, err = reopened.Reserve(ctx, clientID, Run{ID: "run-3", Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 2)
+	require.NoError(t, err)
+	require.Equal(t, ReservationFull, res)
+	// NextSequence must be rebuilt to 3 (not colliding with 1 or 2).
+	r3, res, err := reopened.Reserve(ctx, clientID, Run{ID: "run-3", Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 3)
+	require.NoError(t, err)
+	require.Equal(t, ReservationCreated, res)
+	require.Equal(t, int64(3), r3.Sequence)
 }

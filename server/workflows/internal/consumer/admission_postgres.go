@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -85,7 +84,7 @@ func (r *repository) ensureMigratedPG(ctx context.Context, clientID string) erro
 				terminalAt = checkedAt
 			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO runloom_consumer_admission_runs(client_id, run_id, sequence, terminal_at, checked_at, revision, body) VALUES($1, $2, $3, $4, $5, 1, $6) ON CONFLICT DO NOTHING`,
+				`INSERT INTO runloom_consumer_admission_runs(client_id, run_id, sequence, terminal_at, checked_at, revision, body) VALUES($1, $2, $3, $4, $5, 1, $6) ON CONFLICT (client_id, run_id) DO NOTHING`,
 				clientID, run.ID, run.Sequence, terminalAt, checkedAt, body,
 			); err != nil {
 				return err
@@ -119,6 +118,20 @@ func (r *repository) reservePG(ctx context.Context, clientID string, run Run, li
 	if err := r.ensureMigratedPG(ctx, clientID); err != nil {
 		return Run{}, 0, err
 	}
+	// Fast lock-free check so idempotent retries do not contend on the head lock.
+	var preRaw []byte
+	preErr := r.db.QueryRowContext(ctx, `SELECT body FROM runloom_consumer_admission_runs WHERE client_id=$1 AND run_id=$2`, clientID, run.ID).Scan(&preRaw)
+	if preErr == nil {
+		existing, openErr := openRun(clientID, run.ID, preRaw)
+		if openErr != nil {
+			return Run{}, 0, openErr
+		}
+		return existing, ReservationExisting, nil
+	}
+	if !errors.Is(preErr, sql.ErrNoRows) {
+		return Run{}, 0, preErr
+	}
+
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Run{}, 0, err
@@ -145,7 +158,7 @@ func (r *repository) reservePG(ctx context.Context, clientID string, run Run, li
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Run{}, 0, err
 	}
-	if !Terminal(run.Status) && active >= limit {
+	if active >= limit {
 		return Run{}, ReservationFull, nil
 	}
 	now := time.Now().UTC()
@@ -157,21 +170,15 @@ func (r *repository) reservePG(ctx context.Context, clientID string, run Run, li
 	if err != nil {
 		return Run{}, 0, err
 	}
-	var terminalAt any
-	activeDelta := 1
-	if Terminal(run.Status) {
-		terminalAt = now
-		activeDelta = 0
-	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO runloom_consumer_admission_runs(client_id, run_id, sequence, terminal_at, checked_at, revision, body) VALUES($1, $2, $3, $4, $5, 1, $6)`,
-		clientID, run.ID, run.Sequence, terminalAt, now, body,
+		`INSERT INTO runloom_consumer_admission_runs(client_id, run_id, sequence, terminal_at, checked_at, revision, body) VALUES($1, $2, $3, NULL, $4, 1, $5)`,
+		clientID, run.ID, run.Sequence, now, body,
 	); err != nil {
 		return Run{}, 0, err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE runloom_consumer_admission_heads SET active=active+$1, next_sequence=next_sequence+1 WHERE client_id=$2`,
-		activeDelta, clientID,
+		`UPDATE runloom_consumer_admission_heads SET active=active+1, next_sequence=next_sequence+1 WHERE client_id=$1`,
+		clientID,
 	); err != nil {
 		return Run{}, 0, err
 	}
@@ -330,19 +337,10 @@ func (r *repository) touchPG(ctx context.Context, clientID string, ids []string)
 	if err := r.ensureMigratedPG(ctx, clientID); err != nil {
 		return err
 	}
-	now := time.Now().UTC()
-	args := make([]any, 0, len(ids)+2)
-	args = append(args, now, clientID)
-	placeholders := make([]string, len(ids))
-	for i, id := range ids {
-		args = append(args, id)
-		placeholders[i] = fmt.Sprintf("$%d", i+3)
-	}
-	query := fmt.Sprintf(
-		`UPDATE runloom_consumer_admission_runs SET checked_at=$1 WHERE client_id=$2 AND terminal_at IS NULL AND run_id IN (%s)`,
-		strings.Join(placeholders, ","),
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE runloom_consumer_admission_runs SET checked_at=$1 WHERE client_id=$2 AND terminal_at IS NULL AND run_id = ANY($3::text[])`,
+		time.Now().UTC(), clientID, ids,
 	)
-	_, err := r.db.ExecContext(ctx, query, args...)
 	return err
 }
 
@@ -405,9 +403,10 @@ func (r *repository) hitPG(ctx context.Context, clientID string, minute int64, l
 	err := r.db.QueryRowContext(ctx, `
 		INSERT INTO runloom_consumer_rate(client_id, minute, requests) VALUES($1, $2, 1)
 		ON CONFLICT(client_id) DO UPDATE
-		SET requests = CASE WHEN runloom_consumer_rate.minute = EXCLUDED.minute THEN runloom_consumer_rate.requests + 1 ELSE 1 END,
-		    minute = EXCLUDED.minute
-		WHERE runloom_consumer_rate.minute <> EXCLUDED.minute OR runloom_consumer_rate.requests < $3
+		SET requests = CASE WHEN runloom_consumer_rate.minute < EXCLUDED.minute THEN 1 ELSE runloom_consumer_rate.requests + 1 END,
+		    minute = GREATEST(runloom_consumer_rate.minute, EXCLUDED.minute)
+		WHERE runloom_consumer_rate.minute < EXCLUDED.minute
+		   OR (runloom_consumer_rate.minute = EXCLUDED.minute AND runloom_consumer_rate.requests < $3)
 		RETURNING requests`,
 		clientID, minute, limit,
 	).Scan(&requests)
@@ -455,27 +454,24 @@ func (r *repository) prunePG(ctx context.Context, before time.Time, limit int) (
 	if len(doomed) == 0 {
 		return 0, tx.Commit()
 	}
-	pairPlaceholders := make([]string, len(doomed))
-	pairArgs := make([]any, 0, len(doomed)*2)
-	scopePlaceholders := make([]string, len(doomed))
-	scopeArgs := make([]any, 0, len(doomed))
+	clients := make([]string, len(doomed))
+	runIDs := make([]string, len(doomed))
+	scopes := make([]string, len(doomed))
 	for i, p := range doomed {
-		pairPlaceholders[i] = fmt.Sprintf("($%d,$%d)", i*2+1, i*2+2)
-		pairArgs = append(pairArgs, p.clientID, p.runID)
-		scopePlaceholders[i] = fmt.Sprintf("$%d", i+1)
-		scopeArgs = append(scopeArgs, "admission/payload_"+p.runID)
+		clients[i] = p.clientID
+		runIDs[i] = p.runID
+		scopes[i] = "admission/payload_" + p.runID
 	}
 	if _, err := tx.ExecContext(ctx,
-		fmt.Sprintf(`DELETE FROM runloom_consumer_admission_runs WHERE (client_id, run_id) IN (%s)`, strings.Join(pairPlaceholders, ",")),
-		pairArgs...,
+		`DELETE FROM runloom_consumer_admission_runs r USING unnest($1::text[], $2::text[]) AS d(client_id, run_id) WHERE r.client_id = d.client_id AND r.run_id = d.run_id`,
+		clients, runIDs,
 	); err != nil {
 		return 0, err
 	}
-	scopeList := strings.Join(scopePlaceholders, ",")
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM runloom_entity_records WHERE scope IN (%s)`, scopeList), scopeArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runloom_entity_records WHERE scope = ANY($1::text[])`, scopes); err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM runloom_entity_heads WHERE scope IN (%s)`, scopeList), scopeArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runloom_entity_heads WHERE scope = ANY($1::text[])`, scopes); err != nil {
 		return 0, err
 	}
 	return len(doomed), tx.Commit()

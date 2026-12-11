@@ -38,14 +38,13 @@ func collectSecretNames(steps []model.Step, set map[string]bool) {
 		}
 		if step.HTTP != nil {
 			for _, header := range step.HTTP.SecretHeaders {
-				if len(header.AllowedSecrets) > 0 {
-					for _, allowed := range header.AllowedSecrets {
-						if allowed != "" {
-							set[allowed] = true
-						}
-					}
-				} else if header.Secret != "" && !IsSingleReference(header.Secret) {
+				if header.Secret != "" && !IsSingleReference(header.Secret) {
 					set[header.Secret] = true
+				}
+				for _, allowed := range header.AllowedSecrets {
+					if allowed != "" {
+						set[allowed] = true
+					}
 				}
 			}
 		}

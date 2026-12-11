@@ -30,13 +30,9 @@ func validateBuildingNode(step model.Step) error {
 	case "repeat":
 		allowed["branches"], allowed["repeat"] = true, true
 		c := step.Repeat
-		if c == nil || c.Until == nil || !operators[c.Until.Operator] || c.Until.Left == nil {
-			return fmt.Errorf("Repeat until requires a condition, 1 to 100 iterations and a wait of 0 to 86400 seconds")
-		}
-		if err := validateRepeatBound(c.MaxIterations, 1, 100, false); err != nil {
-			return fmt.Errorf("Repeat until requires a condition, 1 to 100 iterations and a wait of 0 to 86400 seconds")
-		}
-		if err := validateRepeatBound(c.WaitSeconds, 0, 86400, true); err != nil {
+		if c == nil || c.Until == nil || !operators[c.Until.Operator] || c.Until.Left == nil ||
+			validateRepeatBound(c.MaxIterations, 1, 100, false) != nil ||
+			validateRepeatBound(c.WaitSeconds, 0, 86400, true) != nil {
 			return fmt.Errorf("Repeat until requires a condition, 1 to 100 iterations and a wait of 0 to 86400 seconds")
 		}
 		if len(step.Branches) != 1 || step.Branches[0].ID != "body" || len(step.Branches[0].Steps) == 0 {
@@ -88,10 +84,11 @@ func validateRepeatBound(value any, minVal, maxVal int, allowNil bool) error {
 		}
 		return nil
 	}
-	n, err := wholeInt(value)
-	if err != nil || n < minVal || n > maxVal {
+	n, err := wholeInt(value, minVal, maxVal)
+	if err != nil {
 		return fmt.Errorf("repeat bound out of range")
 	}
+	_ = n
 	return nil
 }
 
@@ -115,39 +112,47 @@ func ResolveRepeatBound(value any, context map[string]any, minVal, maxVal int, a
 			return 0, true, err
 		}
 	}
-	n, err := wholeInt(resolved)
-	if err != nil || n < minVal || n > maxVal {
+	n, err := wholeInt(resolved, minVal, maxVal)
+	if err != nil {
 		return 0, expr, fmt.Errorf("repeat bound must resolve to an integer from %d to %d", minVal, maxVal)
 	}
 	return n, expr, nil
 }
 
-func wholeInt(value any) (int, error) {
+func wholeInt(value any, minVal, maxVal int) (int, error) {
+	var n int
 	switch v := value.(type) {
 	case int:
-		return v, nil
+		n = v
 	case int32:
-		return int(v), nil
+		n = int(v)
 	case int64:
-		return int(v), nil
+		if v < int64(minVal) || v > int64(maxVal) {
+			return 0, fmt.Errorf("out of range")
+		}
+		n = int(v)
 	case float32:
 		f := float64(v)
-		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
-			return 0, fmt.Errorf("not a whole integer")
+		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < float64(minVal) || f > float64(maxVal) {
+			return 0, fmt.Errorf("not a whole integer in range")
 		}
-		return int(f), nil
+		n = int(f)
 	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
-			return 0, fmt.Errorf("not a whole integer")
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < float64(minVal) || v > float64(maxVal) {
+			return 0, fmt.Errorf("not a whole integer in range")
 		}
-		return int(v), nil
+		n = int(v)
 	case json.Number:
 		i, err := v.Int64()
-		if err != nil {
-			return 0, err
+		if err != nil || i < int64(minVal) || i > int64(maxVal) {
+			return 0, fmt.Errorf("not an integer in range")
 		}
-		return int(i), nil
+		n = int(i)
 	default:
 		return 0, fmt.Errorf("not an integer")
 	}
+	if n < minVal || n > maxVal {
+		return 0, fmt.Errorf("out of range")
+	}
+	return n, nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -245,4 +246,28 @@ func TestRunExpressionsRootNestedChildTestAndSignalHandler(t *testing.T) {
 			require.Equal(t, m["id"], m["root_id"])
 		})
 	}
+}
+
+func TestClassifyStepErrorSanitizesSDKInternals(t *testing.T) {
+	appErr := temporal.NewNonRetryableApplicationError("upstream rejected", "CategoryFailed", nil)
+	env := classifyStepError(appErr)
+	require.Equal(t, "CategoryFailed", env["type"])
+	require.Equal(t, "upstream rejected", env["message"])
+
+	internalApp := temporal.NewApplicationError("http 503", "errorString")
+	env = classifyStepError(internalApp)
+	require.Equal(t, "StepFailed", env["type"])
+	require.Equal(t, "http 503", env["message"])
+
+	wrapped := fmt.Errorf("activity error (type: runloom.internal.http, scheduledEventID: 9, identity: 123@host): %w", appErr)
+	env = classifyStepError(wrapped)
+	require.Equal(t, "CategoryFailed", env["type"])
+	require.Equal(t, "upstream rejected", env["message"])
+	require.NotContains(t, env["message"], "scheduledEventID")
+	require.NotContains(t, env["message"], "123@host")
+
+	plain := fmt.Errorf("raw internal error with worker identity 999@box")
+	env = classifyStepError(plain)
+	require.Equal(t, "StepFailed", env["type"])
+	require.Equal(t, "step failed", env["message"])
 }

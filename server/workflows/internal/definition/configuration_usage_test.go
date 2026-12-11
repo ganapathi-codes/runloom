@@ -39,4 +39,17 @@ func TestNestedConfigurationReferences(t *testing.T) {
 	require.True(t, UsesSecret(dynamic, "ai-key"))
 	require.True(t, UsesSecret(dynamic, "rex-key"))
 	require.False(t, UsesSecret(dynamic, "${input.secret_name}"))
+
+	both := model.Definition{
+		Steps: []model.Step{{
+			ID: "call", Type: "http",
+			HTTP: &model.HTTPRequest{
+				URL: "https://api.example.com", Method: "GET",
+				SecretHeaders: map[string]model.SecretHeader{
+					"Authorization": {Secret: "static-key", AllowedSecrets: []string{"other-key"}},
+				},
+			},
+		}},
+	}
+	require.Equal(t, []string{"other-key", "static-key"}, SecretNames(both))
 }

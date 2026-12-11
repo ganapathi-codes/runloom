@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"time"
 
@@ -135,7 +136,13 @@ func NewRuntime(ctx context.Context, role string) (out *Runtime, err error) {
 					stepCtx, cancel := context.WithTimeout(pruneCtx, 30*time.Second)
 					n, pruneErr := ledger.Prune(stepCtx, cutoff, 1000)
 					cancel()
-					if pruneErr != nil || n < 1000 || pruneCtx.Err() != nil {
+					if pruneErr != nil {
+						if pruneCtx.Err() == nil {
+							log.Printf("consumer admission prune failed: %v", pruneErr)
+						}
+						return
+					}
+					if n < 1000 || pruneCtx.Err() != nil {
 						return
 					}
 				}

@@ -182,14 +182,7 @@ func StepOutputSchema(s model.Step) map[string]any {
 					"properties": map[string]any{
 						"status": map[string]any{"type": "string"},
 						"output": map[string]any{"type": "unknown"},
-						"error": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"type":    map[string]any{"type": "string"},
-								"message": map[string]any{"type": "string"},
-							},
-							"required": []string{"type", "message"},
-						},
+						"error":  stepErrorSchema(),
 					},
 					"required": []string{"status"},
 				},
@@ -208,14 +201,7 @@ func StepOutputSchema(s model.Step) map[string]any {
 					"properties": map[string]any{
 						"status": map[string]any{"type": "string"},
 						"steps":  map[string]any{"type": "array"},
-						"error": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"type":    map[string]any{"type": "string"},
-								"message": map[string]any{"type": "string"},
-							},
-							"required": []string{"type", "message"},
-						},
+						"error":  stepErrorSchema(),
 					},
 					"required": []string{"status", "steps"},
 				}
@@ -398,5 +384,16 @@ func promptMappingStrings(value any) []string {
 		return result
 	default:
 		return nil
+	}
+}
+
+func stepErrorSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"type":    map[string]any{"type": "string"},
+			"message": map[string]any{"type": "string"},
+		},
+		"required": []string{"type", "message"},
 	}
 }

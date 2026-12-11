@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/itsneel/runloom/workflows/internal/protection"
 )
 
 type fileHead struct {
@@ -94,7 +96,6 @@ func (r *repository) loadFileAccountLocked(ctx context.Context, clientID string)
 	runsDir := filepath.Join(r.accountDir(clientID), "runs")
 	rawHead, err := os.ReadFile(headPath)
 	if errors.Is(err, os.ErrNotExist) {
-		// Release fileMu briefly if legacy ledger needs reading via r.read? No, call r.read directly while holding fileMu!
 		legacyRuns, active, nextSeq, migErr := r.readLegacyFileLocked(clientID)
 		if migErr != nil {
 			return nil, migErr
@@ -140,6 +141,8 @@ func (r *repository) loadFileAccountLocked(ctx context.Context, clientID string)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	active := 0
+	var maxSeq int64
 	for _, de := range entries {
 		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") || strings.HasPrefix(de.Name(), ".") {
 			continue
@@ -156,7 +159,23 @@ func (r *repository) loadFileAccountLocked(ctx context.Context, clientID string)
 		if err != nil {
 			return nil, err
 		}
+		if rec.TerminalAt == nil && !Terminal(run.Status) {
+			active++
+		}
+		if run.Sequence > maxSeq {
+			maxSeq = run.Sequence
+		}
 		acc.runs[rec.RunID] = &fileRunEntry{run: run, terminalAt: rec.TerminalAt, checkedAt: rec.CheckedAt, revision: rec.Revision}
+	}
+	// Recover from any crash between writing a run file and updating head.json.
+	if acc.head.Active != active || acc.head.NextSequence <= maxSeq {
+		acc.head.Active = active
+		if acc.head.NextSequence <= maxSeq {
+			acc.head.NextSequence = maxSeq + 1
+		}
+		if err := r.saveFileHeadLocked(clientID, acc.head); err != nil {
+			return nil, err
+		}
 	}
 	r.fileAccounts[clientID] = acc
 	return acc, nil
@@ -171,40 +190,10 @@ func (r *repository) readLegacyFileLocked(clientID string) ([]Run, int, int64, e
 		return nil, 0, 0, err
 	}
 	l := NewLedger()
-	if err := unmarshalLegacy("admission/ledger_"+clientID, []byte(d.Body), &l); err != nil {
+	if err := protection.Unmarshal("admission/ledger_"+clientID, []byte(d.Body), &l); err != nil {
 		return nil, 0, 0, err
 	}
-	runs := make([]Run, 0, len(l.Runs))
-	active := 0
-	var maxSeq int64
-	for id, run := range l.Runs {
-		if run.ID == "" {
-			run.ID = id
-		}
-		if run.Sequence > maxSeq {
-			maxSeq = run.Sequence
-		}
-		if !Terminal(run.Status) {
-			active++
-		}
-		runs = append(runs, run)
-	}
-	sort.Slice(runs, func(i, j int) bool {
-		if runs[i].Sequence != runs[j].Sequence {
-			return runs[i].Sequence < runs[j].Sequence
-		}
-		return runs[i].ID < runs[j].ID
-	})
-	nextSeq := maxSeq + 1
-	if nextSeq < 1 {
-		nextSeq = 1
-	}
-	for i := range runs {
-		if runs[i].Sequence <= 0 {
-			runs[i].Sequence = nextSeq
-			nextSeq++
-		}
-	}
+	runs, active, nextSeq := normalizeLegacyLedger(l)
 	return runs, active, nextSeq, nil
 }
 
@@ -256,7 +245,7 @@ func (r *repository) reserveFile(ctx context.Context, clientID string, run Run, 
 	if existing, ok := acc.runs[run.ID]; ok {
 		return existing.run, ReservationExisting, nil
 	}
-	if !Terminal(run.Status) && acc.head.Active >= limit {
+	if acc.head.Active >= limit {
 		return Run{}, ReservationFull, nil
 	}
 	now := time.Now().UTC()
@@ -264,19 +253,12 @@ func (r *repository) reserveFile(ctx context.Context, clientID string, run Run, 
 		run.CreatedAt = now
 	}
 	run.Sequence = acc.head.NextSequence
-	var term *time.Time
-	activeDelta := 1
-	if Terminal(run.Status) {
-		t := now
-		term = &t
-		activeDelta = 0
-	}
-	entry := &fileRunEntry{run: run, terminalAt: term, checkedAt: now, revision: 1}
+	entry := &fileRunEntry{run: run, terminalAt: nil, checkedAt: now, revision: 1}
 	if err := r.saveFileRunLocked(clientID, entry); err != nil {
 		return Run{}, 0, err
 	}
 	nextHead := acc.head
-	nextHead.Active += activeDelta
+	nextHead.Active++
 	nextHead.NextSequence++
 	if err := r.saveFileHeadLocked(clientID, nextHead); err != nil {
 		return Run{}, 0, err
@@ -477,7 +459,10 @@ func (r *repository) hitFile(ctx context.Context, clientID string, minute int64,
 	if raw, err := os.ReadFile(ratePath); err == nil {
 		_ = json.Unmarshal(raw, &rate)
 	}
-	if rate.Minute != minute {
+	if minute < rate.Minute {
+		return false, nil
+	}
+	if minute > rate.Minute {
 		rate.Minute, rate.Requests = minute, 0
 	}
 	if rate.Requests >= limit {

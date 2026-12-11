@@ -28,13 +28,17 @@ type Admissions interface {
 	Stalest(ctx context.Context, clientID string, limit int) ([]Run, error)
 	Touch(ctx context.Context, clientID string, ids []string) error
 	List(ctx context.Context, clientID string, afterSeq int64, limit int) ([]Run, error)
-	Claim(ctx context.Context, clientID, kind string, every time.Duration) (bool, error)
+	Claim(ctx context.Context, clientID string, every time.Duration) (bool, error)
 	Hit(ctx context.Context, clientID string, minute int64, limit int) (bool, error)
 	Prune(ctx context.Context, before time.Time, limit int) (int, error)
 }
 
+func ValidKey(id string) bool {
+	return keyPattern.MatchString(id)
+}
+
 func validKey(id string) error {
-	if !keyPattern.MatchString(id) {
+	if !ValidKey(id) {
 		return fmt.Errorf("invalid document key")
 	}
 	return nil
@@ -63,17 +67,7 @@ func equalRun(a, b Run) bool {
 		a.Status == b.Status
 }
 
-// legacyAccountState reads a pre-migration ledger_<clientID> aggregate once so
-// existing runs, active counts, and sequence numbers carry over seamlessly.
-func (r *repository) legacyAccountState(ctx context.Context, clientID string) ([]Run, int, int64, error) {
-	l := NewLedger()
-	_, err := r.Read(ctx, "ledger_"+clientID, &l)
-	if errors.Is(err, ErrNotFound) {
-		return nil, 0, 1, nil
-	}
-	if err != nil {
-		return nil, 0, 0, err
-	}
+func normalizeLegacyLedger(l Ledger) ([]Run, int, int64) {
 	runs := make([]Run, 0, len(l.Runs))
 	active := 0
 	var maxSeq int64
@@ -95,16 +89,33 @@ func (r *repository) legacyAccountState(ctx context.Context, clientID string) ([
 		}
 		return runs[i].ID < runs[j].ID
 	})
-	// Assign sequences to any malformed legacy entry with Sequence <= 0.
+	// Assign unique positive sequences to any malformed or duplicate legacy entry.
 	nextSeq := maxSeq + 1
 	if nextSeq < 1 {
 		nextSeq = 1
 	}
+	seenSeq := make(map[int64]bool, len(runs))
 	for i := range runs {
-		if runs[i].Sequence <= 0 {
+		if runs[i].Sequence <= 0 || seenSeq[runs[i].Sequence] {
 			runs[i].Sequence = nextSeq
 			nextSeq++
 		}
+		seenSeq[runs[i].Sequence] = true
 	}
+	return runs, active, nextSeq
+}
+
+// legacyAccountState reads a pre-migration ledger_<clientID> aggregate once so
+// existing runs, active counts, and sequence numbers carry over seamlessly.
+func (r *repository) legacyAccountState(ctx context.Context, clientID string) ([]Run, int, int64, error) {
+	l := NewLedger()
+	_, err := r.Read(ctx, "ledger_"+clientID, &l)
+	if errors.Is(err, ErrNotFound) {
+		return nil, 0, 1, nil
+	}
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	runs, active, nextSeq := normalizeLegacyLedger(l)
 	return runs, active, nextSeq, nil
 }

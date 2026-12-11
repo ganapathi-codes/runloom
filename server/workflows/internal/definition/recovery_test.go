@@ -1,6 +1,7 @@
 package definition
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -147,7 +148,7 @@ func TestDynamicRepeatBoundsValidationAndEnvironmentScan(t *testing.T) {
 	require.NotNil(t, envReq)
 	require.Contains(t, envReq.Paths, "env.POLL_MAX")
 
-	for _, bad := range []any{"30", "prefix-${input.max}", 0, 101, 2.5, true} {
+	for _, bad := range []any{"30", "prefix-${input.max}", 0, 101, 2.5, true, 1e300} {
 		invalid := d
 		invalid.Steps = []model.Step{{
 			ID: "poll", Type: "repeat",
@@ -161,4 +162,23 @@ func TestDynamicRepeatBoundsValidationAndEnvironmentScan(t *testing.T) {
 		_, err := Normalize(invalid)
 		require.Error(t, err, bad)
 	}
+
+	// Omitted wait_seconds normalizes to integer 0 (never JSON null).
+	omitted := model.Definition{
+		SchemaVersion: "1.0", ID: "omit-wait", Name: "OmitWait",
+		Steps: []model.Step{{
+			ID: "poll", Type: "repeat",
+			Repeat: &model.Repeat{
+				Until:         &model.ConditionExpression{Left: "${loop.index}", Operator: "equals", Right: 1},
+				MaxIterations: 3,
+			},
+			Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "w", Type: "wait", Seconds: 1}}}},
+		}},
+	}
+	norm, err := Normalize(omitted)
+	require.NoError(t, err)
+	require.Equal(t, 0, norm.Steps[0].Repeat.WaitSeconds)
+	raw, err := json.Marshal(norm.Steps[0].Repeat)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"wait_seconds":0`)
 }

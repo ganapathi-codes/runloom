@@ -113,8 +113,14 @@ func (r *repository) ensureMigratedMongo(ctx context.Context, clientID string) e
 		}
 		return nil, nil
 	})
-	if err != nil && !mongo.IsDuplicateKeyError(err) {
-		return err
+	if err != nil {
+		if !mongo.IsDuplicateKeyError(err) {
+			return err
+		}
+		// Only treat a duplicate key error as a lost migration race if the head now exists.
+		if findErr := r.heads.FindOne(ctx, bson.M{"_id": clientID}).Decode(&head); findErr != nil {
+			return err
+		}
 	}
 	r.migrated.Store(clientID, struct{}{})
 	return nil
@@ -157,17 +163,11 @@ func (r *repository) reserveMongo(ctx context.Context, clientID string, run Run,
 			if !errors.Is(err, mongo.ErrNoDocuments) {
 				return nil, err
 			}
-			activeDelta := 1
-			filter := bson.M{"_id": clientID, "active": bson.M{"$lt": limit}}
-			if Terminal(run.Status) {
-				activeDelta = 0
-				filter = bson.M{"_id": clientID}
-			}
 			var beforeHead mongoHeadDoc
 			err = r.heads.FindOneAndUpdate(
 				txCtx,
-				filter,
-				bson.M{"$inc": bson.M{"active": activeDelta, "next_sequence": int64(1)}},
+				bson.M{"_id": clientID, "active": bson.M{"$lt": limit}},
+				bson.M{"$inc": bson.M{"active": 1, "next_sequence": int64(1)}},
 				options.FindOneAndUpdate().SetReturnDocument(options.Before),
 			).Decode(&beforeHead)
 			if errors.Is(err, mongo.ErrNoDocuments) {
@@ -187,14 +187,9 @@ func (r *repository) reserveMongo(ctx context.Context, clientID string, run Run,
 			if err != nil {
 				return nil, err
 			}
-			var terminalAt *time.Time
-			if Terminal(created.Status) {
-				t := now
-				terminalAt = &t
-			}
 			if _, err := r.runs.InsertOne(txCtx, mongoRunDoc{
 				ID: clientID + "/" + created.ID, ClientID: clientID, RunID: created.ID,
-				Sequence: created.Sequence, TerminalAt: terminalAt, CheckedAt: now, Revision: 1, Body: string(body),
+				Sequence: created.Sequence, TerminalAt: nil, CheckedAt: now, Revision: 1, Body: string(body),
 			}); err != nil {
 				return nil, err
 			}
@@ -212,75 +207,60 @@ func (r *repository) reserveMongo(ctx context.Context, clientID string, run Run,
 	return Run{}, 0, fmt.Errorf("consumer admission contention")
 }
 
-var errMongoRevisionConflict = errors.New("consumer run revision conflict")
-
 func (r *repository) updateMongo(ctx context.Context, clientID, runID string, fn func(*Run) error) (Run, error) {
 	if err := r.ensureMigratedMongo(ctx, clientID); err != nil {
 		return Run{}, err
 	}
 	var out Run
-	for attempt := 0; attempt < 16; attempt++ {
-		_, err := r.mongoTx(ctx, func(txCtx context.Context) (any, error) {
-			var doc mongoRunDoc
-			err := r.runs.FindOne(txCtx, bson.M{"_id": clientID + "/" + runID}).Decode(&doc)
-			if errors.Is(err, mongo.ErrNoDocuments) {
-				return nil, ErrNotFound
-			}
-			if err != nil {
-				return nil, err
-			}
-			cur, err := openRun(clientID, runID, []byte(doc.Body))
-			if err != nil {
-				return nil, err
-			}
-			updated := cur
-			if err := fn(&updated); err != nil {
-				return nil, err
-			}
-			if equalRun(cur, updated) {
-				out = cur
-				return nil, nil
-			}
-			body, err := sealRun(clientID, runID, updated)
-			if err != nil {
-				return nil, err
-			}
-			now := time.Now().UTC()
-			terminalAt := doc.TerminalAt
-			transitioned := false
-			if terminalAt == nil && !Terminal(cur.Status) && Terminal(updated.Status) {
-				t := now
-				terminalAt = &t
-				transitioned = true
-			}
-			res, err := r.runs.UpdateOne(
-				txCtx,
-				bson.M{"_id": clientID + "/" + runID, "revision": doc.Revision},
-				bson.M{"$set": bson.M{"body": string(body), "checked_at": now, "terminal_at": terminalAt}, "$inc": bson.M{"revision": int64(1)}},
-			)
-			if err != nil {
-				return nil, err
-			}
-			if res.MatchedCount != 1 {
-				return nil, errMongoRevisionConflict
-			}
-			if transitioned {
-				if _, err := r.heads.UpdateOne(txCtx, bson.M{"_id": clientID, "active": bson.M{"$gt": 0}}, bson.M{"$inc": bson.M{"active": -1}}); err != nil {
-					return nil, err
-				}
-			}
-			out = updated
+	_, err := r.mongoTx(ctx, func(txCtx context.Context) (any, error) {
+		var doc mongoRunDoc
+		err := r.runs.FindOne(txCtx, bson.M{"_id": clientID + "/" + runID}).Decode(&doc)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		cur, err := openRun(clientID, runID, []byte(doc.Body))
+		if err != nil {
+			return nil, err
+		}
+		updated := cur
+		if err := fn(&updated); err != nil {
+			return nil, err
+		}
+		if equalRun(cur, updated) {
+			out = cur
 			return nil, nil
-		})
-		if err == nil {
-			return out, nil
 		}
-		if errors.Is(err, errMongoRevisionConflict) {
-			continue
+		body, err := sealRun(clientID, runID, updated)
+		if err != nil {
+			return nil, err
 		}
-		return Run{}, err
-	}
-	return Run{}, errMongoRevisionConflict
+		now := time.Now().UTC()
+		terminalAt := doc.TerminalAt
+		transitioned := false
+		if terminalAt == nil && !Terminal(cur.Status) && Terminal(updated.Status) {
+			t := now
+			terminalAt = &t
+			transitioned = true
+		}
+		if _, err := r.runs.UpdateOne(
+			txCtx,
+			bson.M{"_id": clientID + "/" + runID},
+			bson.M{"$set": bson.M{"body": string(body), "checked_at": now, "terminal_at": terminalAt}, "$inc": bson.M{"revision": int64(1)}},
+		); err != nil {
+			return nil, err
+		}
+		if transitioned {
+			if _, err := r.heads.UpdateOne(txCtx, bson.M{"_id": clientID, "active": bson.M{"$gt": 0}}, bson.M{"$inc": bson.M{"active": -1}}); err != nil {
+				return nil, err
+			}
+		}
+		out = updated
+		return nil, nil
+	})
+	return out, err
 }
 
 func (r *repository) settleMongo(ctx context.Context, clientID, runID, status, temporalRunID string) (bool, error) {
@@ -292,6 +272,7 @@ func (r *repository) settleMongo(ctx context.Context, clientID, runID, status, t
 	}
 	settled := false
 	_, err := r.mongoTx(ctx, func(txCtx context.Context) (any, error) {
+		settled = false
 		var doc mongoRunDoc
 		err := r.runs.FindOne(txCtx, bson.M{"_id": clientID + "/" + runID}).Decode(&doc)
 		if errors.Is(err, mongo.ErrNoDocuments) {
@@ -442,7 +423,7 @@ func (r *repository) hitMongo(ctx context.Context, clientID string, minute int64
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		res, err := r.rates.UpdateOne(ctx,
-			bson.M{"_id": clientID, "minute": bson.M{"$ne": minute}},
+			bson.M{"_id": clientID, "minute": bson.M{"$lt": minute}},
 			bson.M{"$set": bson.M{"minute": minute, "requests": 1}},
 		)
 		if err != nil {
@@ -465,7 +446,7 @@ func (r *repository) hitMongo(ctx context.Context, clientID string, minute int64
 		if err := r.rates.FindOne(ctx, bson.M{"_id": clientID}).Decode(&doc); err != nil {
 			return false, err
 		}
-		if doc.Minute == minute && doc.Requests >= limit {
+		if doc.Minute > minute || (doc.Minute == minute && doc.Requests >= limit) {
 			return false, nil
 		}
 	}

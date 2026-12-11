@@ -116,3 +116,20 @@ func TestDynamicSecretHeaderAllowlistValidation(t *testing.T) {
 	}
 	require.ErrorContains(t, ValidateHTTP(outside), "allowed_secrets")
 }
+
+func TestExpandedCredentialHeaderAndUnredactedKeyBlocklists(t *testing.T) {
+	for _, blockedHeader := range []string{"X-Session-Id", "X-Amz-Signature", "X-Password", "X-Credential", "X-Jwt-Assertion", "Location"} {
+		h := model.HTTPRequest{URL: "https://api.example.com", Method: "GET", ResponseHeaders: []string{blockedHeader}}
+		require.Error(t, ValidateHTTP(&h), blockedHeader)
+	}
+	for _, blockedKey := range []string{"auth_token", "session_token", "api_token", "bearer_token", "secret_key", "signing_secret", "user_password", "x_api_key", "set_cookie", "client_secret_value", "access.token"} {
+		h := model.HTTPRequest{URL: "https://api.example.com", Method: "GET", UnredactedKeys: []string{blockedKey}}
+		require.Error(t, ValidateHTTP(&h), blockedKey)
+	}
+	allowed := model.HTTPRequest{
+		URL: "https://api.example.com", Method: "GET",
+		ResponseHeaders: []string{"X-Message-Id", "Content-Type", "X-Request-Id", "ETag"},
+		UnredactedKeys:  []string{"page_tokens", "claim_token", "token_usage", "next_page_token", "input_tokens"},
+	}
+	require.NoError(t, ValidateHTTP(&allowed))
+}

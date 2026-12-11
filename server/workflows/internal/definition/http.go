@@ -1,6 +1,7 @@
 package definition
 
 import (
+	"errors"
 	"fmt"
 
 	"net/http"
@@ -13,8 +14,9 @@ import (
 )
 
 var (
-	headerName         = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
-	responseHeaderName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
+	ErrSecretNotAllowed = errors.New("resolved secret is not in allowed_secrets")
+	headerName          = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+	responseHeaderName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
 )
 
 func IsHeuristicRedactedKey(key string) bool {
@@ -22,11 +24,22 @@ func IsHeuristicRedactedKey(key string) bool {
 	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key")
 }
 
+var unredactedKeyCleaner = strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
+
 func isBlockedUnredactedKey(key string) bool {
-	normalized := strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(key), "_", ""), "-", "")
-	switch normalized {
-	case "token", "accesstoken", "refreshtoken", "idtoken", "secret", "clientsecret", "password", "apikey", "authorization", "cookie", "privatekey":
+	normalized := unredactedKeyCleaner.Replace(strings.ToLower(key))
+	for _, blocked := range []string{"password", "cookie", "authorization", "apikey", "privatekey", "secret"} {
+		if strings.Contains(normalized, blocked) {
+			return true
+		}
+	}
+	if normalized == "token" {
 		return true
+	}
+	for _, prefix := range []string{"access", "refresh", "id", "auth", "session", "bearer", "api", "csrf", "jwt", "oauth"} {
+		if strings.Contains(normalized, prefix+"token") {
+			return true
+		}
 	}
 	return false
 }
@@ -36,8 +49,15 @@ func isCredentialHeaderName(name string, responseHeader bool) bool {
 	if lower == "authorization" || lower == "cookie" {
 		return true
 	}
-	if responseHeader && (strings.Contains(lower, "cookie") || strings.Contains(lower, "auth")) {
-		return true
+	if responseHeader {
+		if lower == "location" {
+			return true
+		}
+		for _, blocked := range []string{"cookie", "auth", "session", "password", "credential", "signature", "jwt"} {
+			if strings.Contains(lower, blocked) {
+				return true
+			}
+		}
 	}
 	return (lower != "idempotency-key" && strings.Contains(lower, "key")) || strings.Contains(lower, "token") || strings.Contains(lower, "secret")
 }
@@ -259,7 +279,7 @@ func ResolveSecretHeaders(headers map[string]model.SecretHeader, context map[str
 		}
 		text, ok := resolved.(string)
 		if !ok || !idPattern.MatchString(text) || !slices.Contains(h.AllowedSecrets, text) {
-			return nil, fmt.Errorf("resolved secret for header %s is not in allowed_secrets", name)
+			return nil, fmt.Errorf("resolved secret for header %s: %w", name, ErrSecretNotAllowed)
 		}
 		h.Secret = text
 		out[name] = h

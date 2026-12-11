@@ -54,8 +54,9 @@ export class DataEditor {
   value(text: string): unknown {
     try { return JSON.parse(text); } catch { return text; }
   }
-  repeatBound(text: string): number | string {
+  repeatBound(text: string, emptyFallback?: number): number | string {
     const trimmed = text.trim();
+    if (trimmed === '' && emptyFallback !== undefined) return emptyFallback;
     if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
     return text;
   }

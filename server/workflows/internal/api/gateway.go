@@ -27,25 +27,25 @@ type tenantServer struct {
 	backend store.Backend
 }
 type Gateway struct {
-	mcpNodes           *mcp.Nodes
-	MCP                http.Handler
-	Namespaces         *tenancy.Pool
-	Secrets            *access.SecretVault
+	mcpNodes                  *mcp.Nodes
+	MCP                       http.Handler
+	Namespaces                *tenancy.Pool
+	Secrets                   *access.SecretVault
 	ConsumerVerifier          consumer.Verifier
 	ConsumerStore             consumer.Repository
 	ConsumerProvider          consumer.Provider
 	ConsumerReconcileInterval time.Duration
 	TemporalNamespace         string
-	Base               *Server
-	Directory          *access.Directory
-	Verifier           access.Verifier
-	Config             access.Config
-	OpenTeam           TeamOpener
-	temporal           client.Client
-	queue              string
-	management         *http.ServeMux
-	mu                 sync.Mutex
-	teams              map[string]tenantServer
+	Base                      *Server
+	Directory                 *access.Directory
+	Verifier                  access.Verifier
+	Config                    access.Config
+	OpenTeam                  TeamOpener
+	temporal                  client.Client
+	queue                     string
+	management                *http.ServeMux
+	mu                        sync.Mutex
+	teams                     map[string]tenantServer
 	done               chan struct{}
 	closed             bool
 	Role               string

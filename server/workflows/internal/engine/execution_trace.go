@@ -75,8 +75,7 @@ func (r *interpreter) finishNode(ctx workflow.Context, n *model.NodeExecution, o
 	n.Error = truncateErrorMessage(err)
 }
 
-func truncateErrorMessage(err error) string {
-	message := err.Error()
+func truncateText(message string) string {
 	if len(message) <= 512 {
 		return message
 	}
@@ -87,17 +86,42 @@ func truncateErrorMessage(err error) string {
 	return message[:cut] + "…"
 }
 
+func truncateErrorMessage(err error) string {
+	return truncateText(err.Error())
+}
+
+func isPublicErrorType(typ string) bool {
+	if len(typ) == 0 || typ[0] < 'A' || typ[0] > 'Z' {
+		return false
+	}
+	for i := 1; i < len(typ); i++ {
+		c := typ[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func classifyStepError(err error) map[string]any {
 	kind := "StepFailed"
+	message := "step failed"
 	var app *temporal.ApplicationError
 	var timeout *temporal.TimeoutError
 	switch {
-	case errors.As(err, &app) && app.Type() != "":
-		kind = app.Type()
+	case errors.As(err, &app):
+		if isPublicErrorType(app.Type()) {
+			kind = app.Type()
+		}
+		if app.Message() != "" {
+			message = app.Message()
+		}
 	case errors.As(err, &timeout):
 		kind = "Timeout"
+		message = "step timed out"
 	case temporal.IsCanceledError(err) || errors.Is(err, workflow.ErrCanceled):
 		kind = "Cancelled"
+		message = "step canceled"
 	}
-	return map[string]any{"type": kind, "message": truncateErrorMessage(err)}
+	return map[string]any{"type": kind, "message": truncateText(message)}
 }

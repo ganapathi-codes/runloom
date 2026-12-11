@@ -888,3 +888,40 @@ func TestConsumerReconcileThrottleAndLegacyMigration(t *testing.T) {
 	f.g.ConsumerReconcileInterval = -1
 	require.Equal(t, 202, f.call("POST", "/api/v1/runs", a.ClientID, "over-limit-2", startBody()).Code)
 }
+
+func TestConsumerInvalidRunIDAndAbandonedNotFoundSlotRelease(t *testing.T) {
+	f := newConsumerFixture(t)
+	a := f.account()
+
+	// Malformed or overlong run IDs must return 404, never 503.
+	require.Equal(t, 404, f.call("GET", "/api/v1/runs/a.b", a.ClientID, "", nil).Code)
+	require.Equal(t, 404, f.call("GET", "/api/v1/runs/"+strings.Repeat("x", 201), a.ClientID, "", nil).Code)
+
+	// Fill quota (2) with 1 abandoned unconfirmed pending run (>10m old) and 1 post-retention NotFound run (>25h old).
+	_, res, err := f.g.ConsumerStore.Reserve(context.Background(), a.ClientID, consumer.Run{
+		ID: "abandoned-pending", Fingerprint: "fp1", DefinitionID: "main", Version: 1,
+		Status: "pending", CreatedAt: time.Now().UTC().Add(-20 * time.Minute),
+	}, a.MaxConcurrentRuns)
+	require.NoError(t, err)
+	require.Equal(t, consumer.ReservationCreated, res)
+	_, res, err = f.g.ConsumerStore.Reserve(context.Background(), a.ClientID, consumer.Run{
+		ID: "expired-confirmed", Fingerprint: "fp2", DefinitionID: "main", Version: 1,
+		Status: "running", TemporalRunID: "old-temporal-id", CreatedAt: time.Now().UTC().Add(-48 * time.Hour),
+	}, a.MaxConcurrentRuns)
+	require.NoError(t, err)
+	require.Equal(t, consumer.ReservationCreated, res)
+
+	// Neither exists in Temporal (NotFound); reconcile releases both slots so a new start succeeds.
+	w := f.call("POST", "/api/v1/runs", a.ClientID, "fresh-after-notfound", startBody())
+	require.Equal(t, 202, w.Code, w.Body.String())
+
+	abandoned, ok, err := f.g.ConsumerStore.Get(context.Background(), a.ClientID, "abandoned-pending")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "failed", abandoned.Status)
+
+	expired, ok, err := f.g.ConsumerStore.Get(context.Background(), a.ClientID, "expired-confirmed")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "timedout", expired.Status)
+}
