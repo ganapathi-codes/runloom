@@ -175,3 +175,57 @@ func TestPrivateHTTPRequiresTeamVariableAndExactHostname(t *testing.T) {
 	require.NoError(t, check("team", "ORDERS", "orders.example.test", "10.20.0.8", "10.20.1.1"))
 	require.ErrorIs(t, check("team", "ORDERS", "orders.example.test", "10.20.0.8", "169.254.169.254"), errPrivateDestination)
 }
+
+func TestHTTPResponseHeadersAllowlistAndUnredactedKeys(t *testing.T) {
+	a := &HTTP{Secrets: testSecretResolver{}}
+	input := model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:             "https://api.example.com/send",
+			Method:          "POST",
+			SecretHeaders:   map[string]model.SecretHeader{"Authorization": {Secret: "api-key", Prefix: "Bearer "}},
+			ResponseHeaders: []string{"X-Message-Id", "X-Missing", "X-Multi", "X-Echo"},
+			UnredactedKeys:  []string{"page_tokens", "claim_token"},
+		},
+	}
+	client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Message-Id", "msg-123")
+		headers.Add("X-Multi", "one")
+		headers.Add("X-Multi", "two")
+		headers.Add("X-Echo", "leak-synthetic-test-value-here")
+		headers.Add("Set-Cookie", "session=secret")
+		return &http.Response{
+			StatusCode: 202,
+			Header:     headers,
+			Body:       io.NopCloser(strings.NewReader(`{"page_tokens":["p1","synthetic-test-value"],"claim_token":"claim-42","access_token":"must-redact","token":"must-redact-2"}`)),
+		}, nil
+	})}
+	out, err := a.call(context.Background(), input, client)
+	require.NoError(t, err)
+	require.Equal(t, 202, out["status_code"])
+	headers := out["headers"].(map[string]any)
+	require.Equal(t, map[string]any{
+		"x-message-id": "msg-123",
+		"x-multi":      "one, two",
+		"x-echo":       "leak-[REDACTED]-here",
+	}, headers)
+	_, hasMissing := headers["x-missing"]
+	require.False(t, hasMissing)
+	_, hasCookie := headers["set-cookie"]
+	require.False(t, hasCookie)
+
+	body := out["body"].(map[string]any)
+	require.Equal(t, []any{"p1", "[REDACTED]"}, body["page_tokens"])
+	require.Equal(t, "claim-42", body["claim_token"])
+	require.Equal(t, "[REDACTED]", body["access_token"])
+	require.Equal(t, "[REDACTED]", body["token"])
+
+	oversized := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Add("X-Message-Id", strings.Repeat("a", 8193))
+		return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	_, err = a.call(context.Background(), input, oversized)
+	require.ErrorContains(t, err, "8 KiB")
+}

@@ -129,6 +129,8 @@ type SecretHeader struct {
 }
 type HTTPRequest struct {
 	HandledStatuses []int                   `json:"handled_statuses,omitempty"`
+	ResponseHeaders []string                `json:"response_headers,omitempty"`
+	UnredactedKeys  []string                `json:"unredacted_keys,omitempty"`
 	URL             string                  `json:"url"`
 	Method          string                  `json:"method"`
 	Headers         map[string]string       `json:"headers,omitempty"`

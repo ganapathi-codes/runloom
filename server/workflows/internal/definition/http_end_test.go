@@ -30,3 +30,48 @@ func TestHTTPAndEndValidation(t *testing.T) {
 	h.SecretHeaders = map[string]model.SecretHeader{"Authorization": {Secret: "../other-team"}}
 	require.Error(t, ValidateHTTP(&h))
 }
+
+func TestHTTPResponseHeadersAndUnredactedKeysValidation(t *testing.T) {
+	base := func() model.HTTPRequest {
+		return model.HTTPRequest{URL: "https://api.example.com/send", Method: "POST"}
+	}
+	ok := base()
+	ok.ResponseHeaders = []string{"X-Message-Id", "Retry-After"}
+	ok.UnredactedKeys = []string{"page_tokens", "token_usage", "claim_token"}
+	require.NoError(t, ValidateHTTP(&ok))
+
+	hints, err := VariableHints(model.Definition{
+		SchemaVersion: "1.0", ID: "send", Name: "Send",
+		Steps: []model.Step{
+			{ID: "call", Type: "http", HTTP: &ok},
+			{ID: "after", Type: "wait", Seconds: 1},
+		},
+	}, "after")
+	require.NoError(t, err)
+	paths := map[string]VariableHint{}
+	for _, h := range hints {
+		paths[h.Path] = h
+	}
+	require.Equal(t, "string", paths["steps.call.output.headers.x-message-id"].Type)
+	require.True(t, paths["steps.call.output.headers.x-message-id"].Optional)
+
+	for _, badResp := range [][]string{
+		{"Set-Cookie"}, {"Authorization"}, {"WWW-Authenticate"}, {"Proxy-Authenticate"},
+		{"X-Api-Key"}, {"X-Session-Token"}, {"X-Secret-Id"},
+		{"X-Message-Id", "x-message-id"}, {"Bad.Header"},
+	} {
+		h := base()
+		h.ResponseHeaders = badResp
+		require.Error(t, ValidateHTTP(&h), badResp)
+	}
+
+	for _, badKeys := range [][]string{
+		{"normal_field"}, {"token"}, {"access_token"}, {"refresh_token"}, {"id_token"},
+		{"secret"}, {"client_secret"}, {"password"}, {"api_key"}, {"authorization"}, {"cookie"}, {"private_key"},
+		{"page_tokens", "PAGE_TOKENS"}, {""}, {" page_tokens "},
+	} {
+		h := base()
+		h.UnredactedKeys = badKeys
+		require.Error(t, ValidateHTTP(&h), badKeys)
+	}
+}

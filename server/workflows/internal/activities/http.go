@@ -175,10 +175,33 @@ func (a *HTTP) call(ctx context.Context, input model.HTTPActivityInput, client *
 			return fail("API response must be JSON")
 		}
 	}
-	return map[string]any{"status_code": response.StatusCode, "body": redactHTTP(data, redactions)}, nil
+	var keep map[string]bool
+	if len(h.UnredactedKeys) > 0 {
+		keep = make(map[string]bool, len(h.UnredactedKeys))
+		for _, key := range h.UnredactedKeys {
+			keep[strings.ToLower(key)] = true
+		}
+	}
+	out := map[string]any{"status_code": response.StatusCode, "body": redactHTTP(data, redactions, keep)}
+	if len(h.ResponseHeaders) > 0 {
+		headers := map[string]any{}
+		for _, name := range h.ResponseHeaders {
+			values := response.Header.Values(name)
+			if len(values) == 0 {
+				continue
+			}
+			joined := strings.Join(values, ", ")
+			if len(joined) > 8192 {
+				return fail("API response header exceeds 8 KiB")
+			}
+			headers[strings.ToLower(name)] = redactHTTP(joined, redactions, nil)
+		}
+		out["headers"] = headers
+	}
+	return out, nil
 }
 
-func redactHTTP(value any, secrets []string) any {
+func redactHTTP(value any, secrets []string, keep map[string]bool) any {
 	switch v := value.(type) {
 	case string:
 		for _, secret := range secrets {
@@ -189,18 +212,17 @@ func redactHTTP(value any, secrets []string) any {
 		return v
 	case []any:
 		for i := range v {
-			v[i] = redactHTTP(v[i], secrets)
+			v[i] = redactHTTP(v[i], secrets, keep)
 		}
 		return v
 	case map[string]any:
 		clean := map[string]any{}
 		for key, item := range v {
-			name := redactHTTP(key, secrets).(string)
-			lower := strings.ToLower(key)
-			if strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key") {
+			name := redactHTTP(key, secrets, nil).(string)
+			if definition.IsHeuristicRedactedKey(key) && !keep[strings.ToLower(key)] {
 				clean[name] = "[REDACTED]"
 			} else {
-				clean[name] = redactHTTP(item, secrets)
+				clean[name] = redactHTTP(item, secrets, keep)
 			}
 		}
 		return clean

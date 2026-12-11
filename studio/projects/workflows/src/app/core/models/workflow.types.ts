@@ -78,6 +78,8 @@ export interface WorkflowStep {
     url: string;
     method: string;
     handled_statuses?: number[];
+    response_headers?: string[];
+    unredacted_keys?: string[];
     headers?: Record<string, string>;
     secret_headers?: Record<string, { secret: string; prefix?: string }>;
     body?: unknown;

@@ -12,7 +12,35 @@ import (
 	"github.com/itsneel/runloom/workflows/internal/model"
 )
 
-var headerName = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+var (
+	headerName         = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+	responseHeaderName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
+)
+
+func IsHeuristicRedactedKey(key string) bool {
+	lower := strings.ToLower(key)
+	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key")
+}
+
+func isBlockedUnredactedKey(key string) bool {
+	normalized := strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(key), "_", ""), "-", "")
+	switch normalized {
+	case "token", "accesstoken", "refreshtoken", "idtoken", "secret", "clientsecret", "password", "apikey", "authorization", "cookie", "privatekey":
+		return true
+	}
+	return false
+}
+
+func isCredentialHeaderName(name string, responseHeader bool) bool {
+	lower := strings.ToLower(name)
+	if lower == "authorization" || lower == "cookie" {
+		return true
+	}
+	if responseHeader && (strings.Contains(lower, "cookie") || strings.Contains(lower, "auth")) {
+		return true
+	}
+	return (lower != "idempotency-key" && strings.Contains(lower, "key")) || strings.Contains(lower, "token") || strings.Contains(lower, "secret")
+}
 
 // Origin deliberately excludes credentials, fragments and non-default ports.
 func HTTPOrigin(raw string) (string, error) {
@@ -86,8 +114,7 @@ func ValidateHTTP(h *model.HTTPRequest) error {
 		if err := check(name, value); err != nil {
 			return err
 		}
-		lower := strings.ToLower(name)
-		if lower == "authorization" || lower == "cookie" || (lower != "idempotency-key" && strings.Contains(lower, "key")) || strings.Contains(lower, "token") || strings.Contains(lower, "secret") {
+		if isCredentialHeaderName(name, false) {
 			return fmt.Errorf("credential headers must use secret_headers")
 		}
 	}
@@ -98,6 +125,37 @@ func ValidateHTTP(h *model.HTTPRequest) error {
 		if !idPattern.MatchString(value.Secret) || (value.Prefix != "" && value.Prefix != "Bearer " && value.Prefix != "Basic ") {
 			return fmt.Errorf("invalid secret reference or prefix")
 		}
+	}
+	if len(h.ResponseHeaders) > 16 {
+		return fmt.Errorf("at most 16 response_headers are allowed")
+	}
+	seenResp := map[string]bool{}
+	for _, name := range h.ResponseHeaders {
+		lower := strings.ToLower(name)
+		if !responseHeaderName.MatchString(name) || seenResp[lower] {
+			return fmt.Errorf("response_headers must contain unique expression-safe header names")
+		}
+		if isCredentialHeaderName(name, true) {
+			return fmt.Errorf("response_headers cannot include credential or authentication headers")
+		}
+		seenResp[lower] = true
+	}
+	if len(h.UnredactedKeys) > 16 {
+		return fmt.Errorf("at most 16 unredacted_keys are allowed")
+	}
+	seenKeys := map[string]bool{}
+	for _, key := range h.UnredactedKeys {
+		lower := strings.ToLower(key)
+		if key == "" || len(key) > 100 || strings.TrimSpace(key) != key || seenKeys[lower] {
+			return fmt.Errorf("unredacted_keys must contain unique nonempty key names up to 100 characters")
+		}
+		if !IsHeuristicRedactedKey(key) {
+			return fmt.Errorf("unredacted_keys entry %q does not match automatic key-name redaction", key)
+		}
+		if isBlockedUnredactedKey(key) {
+			return fmt.Errorf("unredacted_keys cannot allow credential key %q", key)
+		}
+		seenKeys[lower] = true
 	}
 	return nil
 }
