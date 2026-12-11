@@ -2,11 +2,17 @@ package definition
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/itsneel/runloom/workflows/internal/model"
 )
+
+// ErrRepeatBound marks a repeat max_iterations or wait_seconds value that is missing,
+// malformed, or resolves outside the allowed integer range.
+var ErrRepeatBound = errors.New("invalid repeat bound")
 
 func validateBuildingNode(step model.Step) error {
 	allowed := map[string]bool{"id": true, "name": true, "type": true, "output_schema": true}
@@ -29,7 +35,9 @@ func validateBuildingNode(step model.Step) error {
 	case "repeat":
 		allowed["branches"], allowed["repeat"] = true, true
 		c := step.Repeat
-		if c == nil || c.Until == nil || !operators[c.Until.Operator] || c.Until.Left == nil || c.MaxIterations < 1 || c.MaxIterations > 100 || c.WaitSeconds < 0 || c.WaitSeconds > 86400 {
+		if c == nil || c.Until == nil || !operators[c.Until.Operator] || c.Until.Left == nil ||
+			validateRepeatBound(c.MaxIterations, 1, 100, false) != nil ||
+			validateRepeatBound(c.WaitSeconds, 0, 86400, true) != nil {
 			return fmt.Errorf("Repeat until requires a condition, 1 to 100 iterations and a wait of 0 to 86400 seconds")
 		}
 		if len(step.Branches) != 1 || step.Branches[0].ID != "body" || len(step.Branches[0].Steps) == 0 {
@@ -66,4 +74,76 @@ func validateBuildingNode(step model.Step) error {
 		}
 	}
 	return nil
+}
+
+func validateRepeatBound(value any, minVal, maxVal int, allowNil bool) error {
+	if value == nil {
+		if allowNil {
+			return nil
+		}
+		return fmt.Errorf("missing repeat bound")
+	}
+	if text, ok := value.(string); ok {
+		if !IsSingleReference(text) {
+			return fmt.Errorf("repeat bound expression must be a single reference")
+		}
+		return nil
+	}
+	n, err := wholeInt(value, minVal, maxVal)
+	if err != nil {
+		return fmt.Errorf("repeat bound out of range")
+	}
+	_ = n
+	return nil
+}
+
+func ResolveRepeatBound(value any, context map[string]any, minVal, maxVal int, allowNil bool) (int, bool, error) {
+	if value == nil {
+		if allowNil {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("%w: missing repeat bound", ErrRepeatBound)
+	}
+	expr := false
+	resolved := value
+	if text, ok := value.(string); ok {
+		if !IsSingleReference(text) {
+			return 0, true, fmt.Errorf("%w: repeat bound expression must be a single reference", ErrRepeatBound)
+		}
+		expr = true
+		var err error
+		resolved, err = Resolve(text, context)
+		if err != nil {
+			return 0, true, err
+		}
+	}
+	n, err := wholeInt(resolved, minVal, maxVal)
+	if err != nil {
+		return 0, expr, fmt.Errorf("%w: repeat bound must resolve to an integer from %d to %d", ErrRepeatBound, minVal, maxVal)
+	}
+	return n, expr, nil
+}
+
+func wholeInt(value any, minVal, maxVal int) (int, error) {
+	var n int
+	switch v := value.(type) {
+	case int:
+		n = v
+	case int64:
+		if v < int64(minVal) || v > int64(maxVal) {
+			return 0, fmt.Errorf("out of range")
+		}
+		n = int(v)
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < float64(minVal) || v > float64(maxVal) {
+			return 0, fmt.Errorf("not a whole integer in range")
+		}
+		n = int(v)
+	default:
+		return 0, fmt.Errorf("not an integer")
+	}
+	if n < minVal || n > maxVal {
+		return 0, fmt.Errorf("out of range")
+	}
+	return n, nil
 }

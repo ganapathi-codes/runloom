@@ -41,8 +41,8 @@ type Trigger struct {
 
 type Repeat struct {
 	Until         *ConditionExpression `json:"until"`
-	MaxIterations int                  `json:"max_iterations"`
-	WaitSeconds   int                  `json:"wait_seconds"`
+	MaxIterations any                  `json:"max_iterations"`
+	WaitSeconds   any                  `json:"wait_seconds,omitempty"`
 	Output        any                  `json:"output,omitempty"`
 }
 type Step struct {

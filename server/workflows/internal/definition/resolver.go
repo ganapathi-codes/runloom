@@ -12,6 +12,11 @@ import (
 
 var referencePattern = regexp.MustCompile(`\$\{([a-zA-Z0-9_.-]+)\}`)
 
+func IsSingleReference(value string) bool {
+	complete := referencePattern.FindStringSubmatch(value)
+	return len(complete) == 2 && complete[0] == value
+}
+
 type Context struct {
 	Failure  map[string]any
 	Env      map[string]any

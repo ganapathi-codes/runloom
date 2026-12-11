@@ -20578,22 +20578,37 @@
                 "additionalProperties": false,
                 "required": [
                   "until",
-                  "max_iterations",
-                  "wait_seconds"
+                  "max_iterations"
                 ],
                 "properties": {
                   "until": {
                     "$ref": "#/components/schemas/WorkflowDefinition/$defs/condition-expression"
                   },
                   "max_iterations": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 100
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                      }
+                    ]
                   },
                   "wait_seconds": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 86400
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 86400
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                      }
+                    ]
                   },
                   "output": {}
                 }

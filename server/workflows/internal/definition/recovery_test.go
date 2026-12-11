@@ -1,6 +1,7 @@
 package definition
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -127,4 +128,62 @@ func TestContinueOnErrorValidationAndVariableScope(t *testing.T) {
 	}
 	_, err = Normalize(bad)
 	require.ErrorContains(t, err, "continue_on_error")
+}
+
+func TestDynamicRepeatBoundsValidationAndEnvironmentScan(t *testing.T) {
+	d := model.Definition{
+		SchemaVersion: "1.0", ID: "dyn-repeat", Name: "DynamicRepeat",
+		Steps: []model.Step{{
+			ID: "poll", Type: "repeat",
+			Repeat: &model.Repeat{
+				Until:         &model.ConditionExpression{Left: "${loop.index}", Operator: "equals", Right: 1},
+				MaxIterations: "${env.POLL_MAX}",
+				WaitSeconds:   "${input.wait_seconds}",
+				Output:        "${loop.index}",
+			},
+			Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "w", Type: "wait", Seconds: 1}}}},
+		}},
+	}
+	_, err := Normalize(d)
+	require.NoError(t, err)
+	envReq := EnvironmentRequest(d, nil)
+	require.NotNil(t, envReq)
+	require.Contains(t, envReq.Paths, "env.POLL_MAX")
+
+	for _, bad := range []any{"30", "prefix-${input.max}", 0, 101, 2.5, true, 1e300} {
+		invalid := d
+		invalid.Steps = []model.Step{{
+			ID: "poll", Type: "repeat",
+			Repeat: &model.Repeat{
+				Until:         &model.ConditionExpression{Left: "${loop.index}", Operator: "equals", Right: 1},
+				MaxIterations: bad,
+				WaitSeconds:   1,
+			},
+			Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "w", Type: "wait", Seconds: 1}}}},
+		}}
+		_, err := Normalize(invalid)
+		require.Error(t, err, bad)
+	}
+
+	// Omitted wait_seconds omits the key on raw marshal and normalizes to integer 0 (never JSON null).
+	omitted := model.Definition{
+		SchemaVersion: "1.0", ID: "omit-wait", Name: "OmitWait",
+		Steps: []model.Step{{
+			ID: "poll", Type: "repeat",
+			Repeat: &model.Repeat{
+				Until:         &model.ConditionExpression{Left: "${loop.index}", Operator: "equals", Right: 1},
+				MaxIterations: 3,
+			},
+			Branches: []model.Branch{{ID: "body", Steps: []model.Step{{ID: "w", Type: "wait", Seconds: 1}}}},
+		}},
+	}
+	rawOmitted, err := json.Marshal(omitted.Steps[0].Repeat)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawOmitted), `"wait_seconds"`)
+	norm, err := Normalize(omitted)
+	require.NoError(t, err)
+	require.Equal(t, 0, norm.Steps[0].Repeat.WaitSeconds)
+	raw, err := json.Marshal(norm.Steps[0].Repeat)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"wait_seconds":0`)
 }
