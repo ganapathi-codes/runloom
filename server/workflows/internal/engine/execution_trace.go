@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -106,22 +107,35 @@ func isPublicErrorType(typ string) bool {
 func classifyStepError(err error) map[string]any {
 	kind := "StepFailed"
 	message := "step failed"
-	var app *temporal.ApplicationError
-	var timeout *temporal.TimeoutError
-	switch {
-	case errors.As(err, &app):
-		if isPublicErrorType(app.Type()) {
-			kind = app.Type()
+	// Walk outermost to innermost so an outer TimeoutError or CanceledError takes
+	// precedence over an inner ApplicationError from an earlier retry attempt.
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		if cur == workflow.ErrCanceled {
+			kind = "Cancelled"
+			message = "step canceled"
+			break
 		}
-		if app.Message() != "" {
-			message = app.Message()
+		if _, ok := cur.(*temporal.CanceledError); ok {
+			kind = "Cancelled"
+			message = "step canceled"
+			break
 		}
-	case errors.As(err, &timeout):
-		kind = "Timeout"
-		message = "step timed out"
-	case temporal.IsCanceledError(err) || errors.Is(err, workflow.ErrCanceled):
-		kind = "Cancelled"
-		message = "step canceled"
+		if _, ok := cur.(*temporal.TimeoutError); ok {
+			kind = "Timeout"
+			message = "step timed out"
+			break
+		}
+		if app, ok := cur.(*temporal.ApplicationError); ok {
+			if isPublicErrorType(app.Type()) {
+				kind = app.Type()
+				if app.Message() != "" {
+					message = app.Message()
+				}
+			} else if app.Message() != "" && !strings.Contains(app.Message(), "scheduledEventID:") {
+				message = app.Message()
+			}
+			break
+		}
 	}
 	return map[string]any{"type": kind, "message": truncateText(message)}
 }

@@ -334,18 +334,6 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 				return err
 			}
 			if !found {
-				// Rolling-upgrade safety net: check legacy ledger_<clientID> once before reporting expiry.
-				legacy := consumer.NewLedger()
-				if _, legErr := g.ConsumerStore.Read(r.Context(), "ledger_"+a.ClientID, &legacy); legErr == nil {
-					if prior, ok := legacy.Runs[id]; ok {
-						if prior.Fingerprint != fingerprint {
-							return cerror(409, "idempotency_conflict", "This key was already used for a different request.")
-						}
-						w.Header().Set("Location", "/api/v1/runs/"+id)
-						writeJSON(w, 202, map[string]any{"id": id, "definition_id": prior.DefinitionID, "version": prior.Version, "status": prior.Status})
-						return nil
-					}
-				}
 				return cerror(409, "idempotency_key_expired", "Idempotency key has expired after retention pruning.")
 			}
 		} else if !errors.Is(runErr, store.ErrNotFound) {
@@ -501,6 +489,9 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 			}
 		}
 	}
+	if run.TemporalRunID == "" && consumer.Terminal(run.Status) {
+		return cerror(409, "start_uncertain", "Start outcome is uncertain; operator review required.")
+	}
 	if _, err = s.modules.Runs.GetRun(id); errors.Is(err, store.ErrNotFound) {
 		_, err = s.modules.Runs.RecordRunStart(store.RunRecord{Tags: body.Tags, Metadata: input.Metadata, WorkflowID: id, TemporalRunID: run.TemporalRunID, DefinitionID: body.DefinitionID, DefinitionVersion: version, TriggerType: source, Input: input.Input, TemporalStatus: run.Status})
 		if err != nil {
@@ -561,7 +552,7 @@ func ensureRunRecord(s *Server, run consumer.Run, status, temporalID string) {
 	if temporalID == "" {
 		temporalID = run.TemporalRunID
 	}
-	if temporalID == "" {
+	if temporalID == "" && run.AttemptedAt.IsZero() {
 		return
 	}
 	if _, err := s.modules.Runs.GetRun(run.ID); errors.Is(err, store.ErrNotFound) {
@@ -602,9 +593,11 @@ func (g *Gateway) reconcileConsumerQuota(ctx context.Context, s *Server, a consu
 		return err
 	}
 	var retention time.Duration
-	if desc, descErr := s.temporal.WorkflowService().DescribeNamespace(recCtx, &workflowservice.DescribeNamespaceRequest{Namespace: g.temporalNamespace(s)}); descErr == nil {
+	nsCtx, nsCancel := context.WithTimeout(recCtx, time.Second)
+	if desc, descErr := s.temporal.WorkflowService().DescribeNamespace(nsCtx, &workflowservice.DescribeNamespaceRequest{Namespace: g.temporalNamespace(s)}); descErr == nil {
 		retention = desc.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration()
 	}
+	nsCancel()
 	var mu sync.Mutex
 	var touched []string
 	var settledCount, okCount int
@@ -622,8 +615,24 @@ func (g *Gateway) reconcileConsumerQuota(ctx context.Context, s *Server, a consu
 				var missing *serviceerror.NotFound
 				if errors.As(err, &missing) {
 					if settleStatus := expiredNotFoundStatus(s, entry, retention); settleStatus != "" {
-						ensureRunRecord(s, entry, settleStatus, entry.TemporalRunID)
-						if ok, sErr := g.ConsumerStore.Settle(recCtx, a.ClientID, entry.ID, settleStatus, entry.TemporalRunID); sErr == nil && ok {
+						var settled bool
+						var sErr error
+						if entry.TemporalRunID == "" {
+							// Conditional update prevents overwriting a concurrent retry that started the workflow.
+							_, sErr = g.ConsumerStore.Update(recCtx, a.ClientID, entry.ID, func(current *consumer.Run) error {
+								if consumer.Terminal(current.Status) || current.TemporalRunID != "" || !current.AttemptedAt.Equal(entry.AttemptedAt) {
+									return nil
+								}
+								ensureRunRecord(s, *current, settleStatus, "")
+								current.Status = settleStatus
+								settled = true
+								return nil
+							})
+						} else {
+							ensureRunRecord(s, entry, settleStatus, entry.TemporalRunID)
+							settled, sErr = g.ConsumerStore.Settle(recCtx, a.ClientID, entry.ID, settleStatus, entry.TemporalRunID)
+						}
+						if sErr == nil && settled {
 							mu.Lock()
 							settledCount++
 							okCount++
@@ -710,10 +719,10 @@ func (g *Gateway) reconcileConsumerQuota(ctx context.Context, s *Server, a consu
 	if settledCount > 0 || okCount > 0 {
 		return nil
 	}
-	if firstErr != nil && recCtx.Err() != nil && ctx.Err() == nil {
-		return nil
+	if firstErr != nil {
+		return firstErr
 	}
-	return firstErr
+	return recCtx.Err()
 }
 
 // expiredNotFoundStatus determines when a Temporal NotFound reservation can safely
@@ -897,6 +906,9 @@ func (g *Gateway) consumerRun(w http.ResponseWriter, r *http.Request, s *Server,
 	if grant.FullRunData || len(grant.InputFields) > 0 {
 		var input model.RunInput
 		if _, err = g.ConsumerStore.Read(r.Context(), "payload_"+id, &input); err != nil {
+			if errors.Is(err, consumer.ErrNotFound) && consumer.Terminal(run.Status) {
+				return cerror(404, "not_found", "Run not found.")
+			}
 			return err
 		}
 		response["input"] = runData(input.Input, grant.FullRunData, grant.InputFields)

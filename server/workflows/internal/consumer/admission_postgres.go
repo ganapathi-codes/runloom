@@ -70,6 +70,7 @@ func (r *repository) ensureMigratedPG(ctx context.Context, clientID string) erro
 		return err
 	}
 	if inserted == 1 {
+		migratedAt := time.Now().UTC()
 		for _, run := range runs {
 			body, err := sealRun(clientID, run.ID, run)
 			if err != nil {
@@ -77,11 +78,11 @@ func (r *repository) ensureMigratedPG(ctx context.Context, clientID string) erro
 			}
 			checkedAt := run.CreatedAt
 			if checkedAt.IsZero() {
-				checkedAt = time.Now().UTC()
+				checkedAt = migratedAt
 			}
 			var terminalAt any
 			if Terminal(run.Status) {
-				terminalAt = checkedAt
+				terminalAt = migratedAt
 			}
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO runloom_consumer_admission_runs(client_id, run_id, sequence, terminal_at, checked_at, revision, body) VALUES($1, $2, $3, $4, $5, 1, $6) ON CONFLICT (client_id, run_id) DO NOTHING`,

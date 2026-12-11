@@ -898,8 +898,15 @@ func TestConsumerInvalidRunIDAndAbandonedNotFoundSlotRelease(t *testing.T) {
 	require.Equal(t, 404, f.call("GET", "/api/v1/runs/"+strings.Repeat("x", 201), a.ClientID, "", nil).Code)
 
 	// Fill quota (2) with 1 abandoned unconfirmed pending run (>10m old) and 1 post-retention NotFound run (>25h old).
+	abandonedKey := "abandoned-key-1"
+	abandonedID := f.team + "-consumer-" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(a.ClientID+":"+hashValue(abandonedKey))).String()
+	request := struct {
+		DefinitionID string         `json:"definition_id"`
+		Version      int            `json:"version"`
+		Input        map[string]any `json:"input"`
+	}{"main", 1, map[string]any{"name": "Avery", "password": "hidden"}}
 	_, res, err := f.g.ConsumerStore.Reserve(context.Background(), a.ClientID, consumer.Run{
-		ID: "abandoned-pending", Fingerprint: "fp1", DefinitionID: "main", Version: 1,
+		ID: abandonedID, Fingerprint: hashValue(request), DefinitionID: "main", Version: 1,
 		Status: "pending", CreatedAt: time.Now().UTC().Add(-20 * time.Minute),
 	}, a.MaxConcurrentRuns)
 	require.NoError(t, err)
@@ -915,10 +922,15 @@ func TestConsumerInvalidRunIDAndAbandonedNotFoundSlotRelease(t *testing.T) {
 	w := f.call("POST", "/api/v1/runs", a.ClientID, "fresh-after-notfound", startBody())
 	require.Equal(t, 202, w.Code, w.Body.String())
 
-	abandoned, ok, err := f.g.ConsumerStore.Get(context.Background(), a.ClientID, "abandoned-pending")
+	abandoned, ok, err := f.g.ConsumerStore.Get(context.Background(), a.ClientID, abandonedID)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, "failed", abandoned.Status)
+
+	// Retrying the settled abandoned unconfirmed key must return 409 start_uncertain, never 202.
+	retryAbandoned := f.call("POST", "/api/v1/runs", a.ClientID, abandonedKey, startBody())
+	require.Equal(t, 409, retryAbandoned.Code, retryAbandoned.Body.String())
+	require.Contains(t, retryAbandoned.Body.String(), "start_uncertain")
 
 	expired, ok, err := f.g.ConsumerStore.Get(context.Background(), a.ClientID, "expired-confirmed")
 	require.NoError(t, err)

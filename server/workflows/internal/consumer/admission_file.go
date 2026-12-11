@@ -104,14 +104,15 @@ func (r *repository) loadFileAccountLocked(ctx context.Context, clientID string)
 			head: fileHead{Active: active, NextSequence: nextSeq},
 			runs: make(map[string]*fileRunEntry, len(legacyRuns)),
 		}
+		migratedAt := time.Now().UTC()
 		for _, run := range legacyRuns {
 			checked := run.CreatedAt
 			if checked.IsZero() {
-				checked = time.Now().UTC()
+				checked = migratedAt
 			}
 			var term *time.Time
 			if Terminal(run.Status) {
-				t := checked
+				t := migratedAt
 				term = &t
 			}
 			entry := &fileRunEntry{run: run, terminalAt: term, checkedAt: checked, revision: 1}

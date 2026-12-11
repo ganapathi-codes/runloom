@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/itsneel/runloom/workflows/internal/model"
 )
@@ -24,21 +25,65 @@ func IsHeuristicRedactedKey(key string) bool {
 	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key")
 }
 
-var unredactedKeyCleaner = strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
+func splitKeySegments(key string) []string {
+	var segs []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			segs = append(segs, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	runes := []rune(key)
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return segs
+}
+
+var blockedTokenSegments = map[string]bool{
+	"access": true, "refresh": true, "id": true, "auth": true, "authentication": true,
+	"session": true, "bearer": true, "api": true, "csrf": true, "xsrf": true,
+	"jwt": true, "oauth": true, "oauth2": true, "security": true, "private": true,
+	"login": true, "reset": true, "signing": true, "mfa": true, "otp": true,
+	"credential": true, "value": true, "string": true, "key": true, "raw": true, "data": true,
+}
 
 func isBlockedUnredactedKey(key string) bool {
-	normalized := unredactedKeyCleaner.Replace(strings.ToLower(key))
+	segs := splitKeySegments(key)
+	joined := strings.Join(segs, "")
 	for _, blocked := range []string{"password", "cookie", "authorization", "apikey", "privatekey", "secret"} {
-		if strings.Contains(normalized, blocked) {
+		if strings.Contains(joined, blocked) {
 			return true
 		}
 	}
-	if normalized == "token" {
+	if joined == "token" || joined == "tokens" {
 		return true
 	}
-	for _, prefix := range []string{"access", "refresh", "id", "auth", "session", "bearer", "api", "csrf", "jwt", "oauth"} {
-		if strings.Contains(normalized, prefix+"token") {
-			return true
+	hasToken := false
+	for _, s := range segs {
+		if s == "token" || s == "tokens" {
+			hasToken = true
+			break
+		}
+	}
+	if hasToken {
+		for _, s := range segs {
+			if blockedTokenSegments[s] {
+				return true
+			}
 		}
 	}
 	return false

@@ -270,4 +270,16 @@ func TestClassifyStepErrorSanitizesSDKInternals(t *testing.T) {
 	env = classifyStepError(plain)
 	require.Equal(t, "StepFailed", env["type"])
 	require.Equal(t, "step failed", env["message"])
+
+	// Outer TimeoutError wrapping an inner retry ApplicationError must classify as Timeout.
+	timeoutOverApp := temporal.NewTimeoutError(1, appErr)
+	env = classifyStepError(timeoutOverApp)
+	require.Equal(t, "Timeout", env["type"])
+	require.Equal(t, "step timed out", env["message"])
+
+	// Internal wrapped SDK strings must not leak scheduledEventID.
+	wrappedSDK := temporal.NewApplicationError("activity error (scheduledEventID: 12, identity: 99@box): boom", "wrapError")
+	env = classifyStepError(wrappedSDK)
+	require.Equal(t, "StepFailed", env["type"])
+	require.Equal(t, "step failed", env["message"])
 }

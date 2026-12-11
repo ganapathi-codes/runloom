@@ -90,6 +90,7 @@ func (r *repository) ensureMigratedMongo(ctx context.Context, clientID string) e
 		if _, err := r.heads.InsertOne(txCtx, doc); err != nil {
 			return nil, err
 		}
+		migratedAt := time.Now().UTC()
 		for _, run := range runs {
 			body, err := sealRun(clientID, run.ID, run)
 			if err != nil {
@@ -97,11 +98,11 @@ func (r *repository) ensureMigratedMongo(ctx context.Context, clientID string) e
 			}
 			checkedAt := run.CreatedAt
 			if checkedAt.IsZero() {
-				checkedAt = time.Now().UTC()
+				checkedAt = migratedAt
 			}
 			var terminalAt *time.Time
 			if Terminal(run.Status) {
-				t := checkedAt
+				t := migratedAt
 				terminalAt = &t
 			}
 			if _, err := r.runs.InsertOne(txCtx, mongoRunDoc{

@@ -208,7 +208,7 @@ func TestAdmissionLegacyMigration(t *testing.T) {
 			clientID := "legacy-" + uuid.NewString()
 
 			legacy := NewLedger()
-			legacy.Runs["run-a"] = Run{ID: "run-a", Fingerprint: "fp-a", DefinitionID: "main", Version: 1, Sequence: 3, Status: "completed", CreatedAt: time.Now().UTC().Add(-2 * time.Hour)}
+			legacy.Runs["run-a"] = Run{ID: "run-a", Fingerprint: "fp-a", DefinitionID: "main", Version: 1, Sequence: 3, Status: "completed", CreatedAt: time.Now().UTC().Add(-40 * 24 * time.Hour)}
 			legacy.Runs["run-b"] = Run{ID: "run-b", Fingerprint: "fp-b", DefinitionID: "main", Version: 1, Sequence: 9, Status: "running", TemporalRunID: "tr-b", CreatedAt: time.Now().UTC().Add(-time.Hour)}
 			legacy.Runs["run-dup"] = Run{ID: "run-dup", Fingerprint: "fp-dup", DefinitionID: "main", Version: 1, Sequence: 9, Status: "completed", CreatedAt: time.Now().UTC().Add(-time.Hour)}
 			ok, err := r.Swap(ctx, "ledger_"+clientID, -1, legacy)
@@ -220,6 +220,13 @@ func TestAdmissionLegacyMigration(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, found)
 			require.Equal(t, int64(9), gotB.Sequence)
+			// Legacy terminal runs use migration time for terminal_at so old long-running runs are not pruned immediately.
+			pruned, err := r.Prune(ctx, time.Now().UTC().Add(-24*time.Hour), 100)
+			require.NoError(t, err)
+			require.Equal(t, 0, pruned)
+			_, foundA, err := r.Get(ctx, clientID, "run-a")
+			require.NoError(t, err)
+			require.True(t, foundA)
 			gotDup, found, err := r.Get(ctx, clientID, "run-dup")
 			require.NoError(t, err)
 			require.True(t, found)

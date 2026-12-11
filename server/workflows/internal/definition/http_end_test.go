@@ -122,14 +122,19 @@ func TestExpandedCredentialHeaderAndUnredactedKeyBlocklists(t *testing.T) {
 		h := model.HTTPRequest{URL: "https://api.example.com", Method: "GET", ResponseHeaders: []string{blockedHeader}}
 		require.Error(t, ValidateHTTP(&h), blockedHeader)
 	}
-	for _, blockedKey := range []string{"auth_token", "session_token", "api_token", "bearer_token", "secret_key", "signing_secret", "user_password", "x_api_key", "set_cookie", "client_secret_value", "access.token"} {
+	for _, blockedKey := range []string{
+		"auth_token", "session_token", "api_token", "bearer_token", "secret_key", "signing_secret",
+		"user_password", "x_api_key", "set_cookie", "client_secret_value", "access.token",
+		"token_value", "tokens", "oauth2_token", "xsrf_token", "security_token", "private_token",
+		"token_auth", "access:token", "auth/token", "idToken",
+	} {
 		h := model.HTTPRequest{URL: "https://api.example.com", Method: "GET", UnredactedKeys: []string{blockedKey}}
 		require.Error(t, ValidateHTTP(&h), blockedKey)
 	}
 	allowed := model.HTTPRequest{
 		URL: "https://api.example.com", Method: "GET",
 		ResponseHeaders: []string{"X-Message-Id", "Content-Type", "X-Request-Id", "ETag"},
-		UnredactedKeys:  []string{"page_tokens", "claim_token", "token_usage", "next_page_token", "input_tokens"},
+		UnredactedKeys:  []string{"page_tokens", "claim_token", "token_usage", "next_page_token", "input_tokens", "valid_token", "uuid_token", "paid_token"},
 	}
 	require.NoError(t, ValidateHTTP(&allowed))
 }

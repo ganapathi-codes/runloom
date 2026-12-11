@@ -54,11 +54,18 @@ export class DataEditor {
   value(text: string): unknown {
     try { return JSON.parse(text); } catch { return text; }
   }
-  repeatBound(text: string, emptyFallback?: number): number | string {
+  repeatBound(text: string): number | string {
     const trimmed = text.trim();
-    if (trimmed === '' && emptyFallback !== undefined) return emptyFallback;
     if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
     return text;
+  }
+  normalizeRepeatWait(): void {
+    const loop = this.step.repeat;
+    if (!this.editable || !loop) return;
+    if (typeof loop.wait_seconds === 'string' && loop.wait_seconds.trim() === '') {
+      loop.wait_seconds = 0;
+      this.changed.emit();
+    }
   }
   get json(): string {
     return this.draft ?? JSON.stringify(this.step.repeat ?? this.step.foreach ?? this.step.data, null, 2);
