@@ -41,8 +41,8 @@ type Trigger struct {
 
 type Repeat struct {
 	Until         *ConditionExpression `json:"until"`
-	MaxIterations int                  `json:"max_iterations"`
-	WaitSeconds   int                  `json:"wait_seconds"`
+	MaxIterations any                  `json:"max_iterations"`
+	WaitSeconds   any                  `json:"wait_seconds"`
 	Output        any                  `json:"output,omitempty"`
 }
 type Step struct {
@@ -124,8 +124,9 @@ type CodeActivityInput struct {
 
 // Secret values are resolved only inside the worker activity, never in workflow history.
 type SecretHeader struct {
-	Secret string `json:"secret"`
-	Prefix string `json:"prefix,omitempty"`
+	Secret         string   `json:"secret"`
+	Prefix         string   `json:"prefix,omitempty"`
+	AllowedSecrets []string `json:"allowed_secrets,omitempty"`
 }
 type HTTPRequest struct {
 	HandledStatuses []int                   `json:"handled_statuses,omitempty"`

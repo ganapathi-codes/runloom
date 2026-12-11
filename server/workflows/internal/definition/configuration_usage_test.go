@@ -23,4 +23,20 @@ func TestNestedConfigurationReferences(t *testing.T) {
 	require.False(t, UsesEnvironmentVariable(d, "UNUSED"))
 	d.Output = map[string]any{"all": "${env}"}
 	require.True(t, UsesEnvironmentVariable(d, "UNUSED"))
+
+	dynamic := model.Definition{
+		Steps: []model.Step{{
+			ID: "call", Type: "http",
+			HTTP: &model.HTTPRequest{
+				URL: "https://api.example.com/jobs", Method: "POST",
+				SecretHeaders: map[string]model.SecretHeader{
+					"Authorization": {Secret: "${input.secret_name}", Prefix: "Bearer ", AllowedSecrets: []string{"ai-key", "rex-key"}},
+				},
+			},
+		}},
+	}
+	require.Equal(t, []string{"ai-key", "rex-key"}, SecretNames(dynamic))
+	require.True(t, UsesSecret(dynamic, "ai-key"))
+	require.True(t, UsesSecret(dynamic, "rex-key"))
+	require.False(t, UsesSecret(dynamic, "${input.secret_name}"))
 }

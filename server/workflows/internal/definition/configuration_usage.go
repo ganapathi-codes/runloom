@@ -1,6 +1,7 @@
 package definition
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -21,29 +22,37 @@ func UsesEnvironmentVariable(d model.Definition, name string) bool {
 }
 
 func UsesSecret(d model.Definition, name string) bool {
-	return stepsUseSecret(model.ExecutionSteps(d), name)
+	return slices.Contains(SecretNames(d), name)
 }
 
-func stepsUseSecret(steps []model.Step, name string) bool {
+func SecretNames(d model.Definition) []string {
+	set := map[string]bool{}
+	collectSecretNames(model.ExecutionSteps(d), set)
+	return slices.Sorted(maps.Keys(set))
+}
+
+func collectSecretNames(steps []model.Step, set map[string]bool) {
 	for _, step := range steps {
-		if step.Integration != nil && step.Integration.Secret == name {
-			return true
+		if step.Integration != nil && step.Integration.Secret != "" {
+			set[step.Integration.Secret] = true
 		}
 		if step.HTTP != nil {
 			for _, header := range step.HTTP.SecretHeaders {
-				if header.Secret == name {
-					return true
+				if len(header.AllowedSecrets) > 0 {
+					for _, allowed := range header.AllowedSecrets {
+						if allowed != "" {
+							set[allowed] = true
+						}
+					}
+				} else if header.Secret != "" && !IsSingleReference(header.Secret) {
+					set[header.Secret] = true
 				}
 			}
 		}
-		if stepsUseSecret(step.Then, name) || stepsUseSecret(step.Else, name) {
-			return true
-		}
+		collectSecretNames(step.Then, set)
+		collectSecretNames(step.Else, set)
 		for _, branch := range step.Branches {
-			if stepsUseSecret(branch.Steps, name) {
-				return true
-			}
+			collectSecretNames(branch.Steps, set)
 		}
 	}
-	return false
 }

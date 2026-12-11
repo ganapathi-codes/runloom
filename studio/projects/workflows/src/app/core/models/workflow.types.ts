@@ -42,7 +42,7 @@ export interface WorkflowStep {
     fields?: Array<{ name: string; type: string; description?: string }>;
   };
   data?: DataOperation;
-  repeat?: { until: NonNullable<WorkflowStep['if']>; max_iterations: number; wait_seconds: number; output?: unknown };
+  repeat?: { until: NonNullable<WorkflowStep['if']>; max_iterations: number | string; wait_seconds: number | string; output?: unknown };
   foreach?: { items: unknown; output: unknown; concurrency: number };
   file?: {
     connection_id: string;
@@ -81,7 +81,7 @@ export interface WorkflowStep {
     response_headers?: string[];
     unredacted_keys?: string[];
     headers?: Record<string, string>;
-    secret_headers?: Record<string, { secret: string; prefix?: string }>;
+    secret_headers?: Record<string, { secret: string; prefix?: string; allowed_secrets?: string[] }>;
     body?: unknown;
   };
   definition_id?: string;

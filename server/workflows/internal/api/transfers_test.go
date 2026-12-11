@@ -6,9 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/itsneel/runloom/workflows/internal/access"
 	"github.com/itsneel/runloom/workflows/internal/model"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -290,4 +290,31 @@ func TestTwoProjectsPinTheSameSharedWorkflow(t *testing.T) {
 		require.Len(t, release.Children, 1)
 		require.Equal(t, "child", release.Children["child@1"].Name)
 	}
+}
+
+func TestReleaseRequirementsIncludeAllowedSecretsNotExpression(t *testing.T) {
+	f := newConsumerFixture(t)
+	tenant, err := f.g.tenant(t.Context(), f.team)
+	require.NoError(t, err)
+	wf := model.Definition{
+		SchemaVersion: "1.0", ID: "dyn-secret-export", Name: "DynamicSecret",
+		Steps: []model.Step{{
+			ID: "call", Type: "http",
+			HTTP: &model.HTTPRequest{
+				URL: "https://api.example.com/jobs", Method: "POST",
+				SecretHeaders: map[string]model.SecretHeader{
+					"Authorization": {Secret: "${input.secret_name}", Prefix: "Bearer ", AllowedSecrets: []string{"ai-key", "rex-key"}},
+				},
+			},
+		}},
+	}
+	_, err = tenant.backend.SaveDraft(wf)
+	require.NoError(t, err)
+	_, err = tenant.backend.Publish(wf.ID)
+	require.NoError(t, err)
+	var release workflowRelease
+	transferCall(t, f, "admin", f.team, "GET", "definitions/dyn-secret-export/release?version=1", nil, 200, &release)
+	require.Contains(t, release.Requirements, "secret ai-key")
+	require.Contains(t, release.Requirements, "secret rex-key")
+	require.NotContains(t, release.Requirements, "secret ${input.secret_name}")
 }

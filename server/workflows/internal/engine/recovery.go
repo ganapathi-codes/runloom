@@ -39,14 +39,26 @@ func (r *interpreter) executeGuard(ctx workflow.Context, step model.Step, values
 
 func (r *interpreter) executeRepeat(ctx workflow.Context, step model.Step, values *definition.Context) (any, error) {
 	c := step.Repeat
-	if c == nil || c.MaxIterations < 1 || c.MaxIterations > 100 || len(step.Branches) != 1 {
+	if c == nil || len(step.Branches) != 1 {
 		return nil, fmt.Errorf("invalid Repeat until configuration")
 	}
+	resolvedCtx := values.Value()
+	maxIterations, maxExpr, err := definition.ResolveRepeatBound(c.MaxIterations, resolvedCtx, 1, 100, false)
+	if err != nil {
+		return nil, temporal.NewNonRetryableApplicationError(err.Error(), "IterationLimit", nil)
+	}
+	waitSeconds, waitExpr, err := definition.ResolveRepeatBound(c.WaitSeconds, resolvedCtx, 0, 86400, true)
+	if err != nil {
+		return nil, temporal.NewNonRetryableApplicationError(err.Error(), "IterationLimit", nil)
+	}
+	if maxExpr || waitExpr {
+		r.recordInput(ctx, map[string]any{"max_iterations": maxIterations, "wait_seconds": waitSeconds})
+	}
 	body := step.Branches[0].Steps
-	if countIterationSteps(body)*c.MaxIterations > 1000 {
+	if countIterationSteps(body)*maxIterations > 1000 {
 		return nil, temporal.NewNonRetryableApplicationError("Repeat until exceeds 1000 body-node executions", "IterationLimit", nil)
 	}
-	for i := 0; i < c.MaxIterations; i++ {
+	for i := 0; i < maxIterations; i++ {
 		child := *r
 		child.scope = fmt.Sprintf("%s/repeat/%d", step.ID, i)
 		child.handlerRoot = false
@@ -67,8 +79,8 @@ func (r *interpreter) executeRepeat(ctx workflow.Context, step model.Step, value
 			}
 			return definition.DataResultBound(map[string]any{"iterations": i + 1, "result": output})
 		}
-		if i+1 < c.MaxIterations && c.WaitSeconds > 0 {
-			if err := workflow.Sleep(ctx, time.Duration(c.WaitSeconds)*time.Second); err != nil {
+		if i+1 < maxIterations && waitSeconds > 0 {
+			if err := workflow.Sleep(ctx, time.Duration(waitSeconds)*time.Second); err != nil {
 				return nil, err
 			}
 		}

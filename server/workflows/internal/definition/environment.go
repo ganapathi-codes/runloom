@@ -56,6 +56,9 @@ func EnvironmentRequest(root model.Definition, children map[string]model.Definit
 				for _, header := range h.Headers {
 					scan(header, false)
 				}
+				for _, header := range h.SecretHeaders {
+					scan(header.Secret, false)
+				}
 				if m := environmentBase.FindStringSubmatch(h.URL); m != nil {
 					bases[m[1]] = true
 				}
@@ -65,6 +68,8 @@ func EnvironmentRequest(root model.Definition, children map[string]model.Definit
 			}
 			if config := s.Repeat; config != nil {
 				predicate(config.Until)
+				scan(config.MaxIterations, false)
+				scan(config.WaitSeconds, false)
 				scan(config.Output, false)
 			}
 			if f := s.ForEach; f != nil {

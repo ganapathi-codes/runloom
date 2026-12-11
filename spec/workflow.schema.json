@@ -1912,7 +1912,15 @@
                 ],
                 "properties": {
                   "secret": {
-                    "$ref": "#/$defs/identifier"
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/identifier"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                      }
+                    ]
                   },
                   "prefix": {
                     "enum": [
@@ -1920,6 +1928,16 @@
                       "Bearer ",
                       "Basic "
                     ]
+                  },
+                  "allowed_secrets": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/identifier"
+                    },
+                    "description": "Closed allowlist of team secret names required when secret uses a workflow expression."
                   }
                 }
               }
@@ -2338,14 +2356,30 @@
               "$ref": "#/$defs/condition-expression"
             },
             "max_iterations": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 100
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                }
+              ]
             },
             "wait_seconds": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 86400
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 86400
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                }
+              ]
             },
             "output": {}
           }

@@ -75,3 +75,44 @@ func TestHTTPResponseHeadersAndUnredactedKeysValidation(t *testing.T) {
 		require.Error(t, ValidateHTTP(&h), badKeys)
 	}
 }
+
+func TestDynamicSecretHeaderAllowlistValidation(t *testing.T) {
+	req := &model.HTTPRequest{
+		URL: "https://api.example.com/jobs", Method: "POST",
+		SecretHeaders: map[string]model.SecretHeader{
+			"Authorization": {Secret: "${input.agent_secret}", Prefix: "Bearer ", AllowedSecrets: []string{"ai-service-key", "agent-rex-key"}},
+		},
+	}
+	require.NoError(t, ValidateHTTPTemplate(req))
+
+	// Environment variable selector is discovered for snapshotting.
+	envReq := &model.HTTPRequest{
+		URL: "https://api.example.com/jobs", Method: "POST",
+		SecretHeaders: map[string]model.SecretHeader{
+			"Authorization": {Secret: "${env.AGENT_SECRET}", Prefix: "Bearer ", AllowedSecrets: []string{"ai-service-key"}},
+		},
+	}
+	envSnapshot := EnvironmentRequest(model.Definition{Steps: []model.Step{{ID: "call", Type: "http", HTTP: envReq}}}, nil)
+	require.NotNil(t, envSnapshot)
+	require.Contains(t, envSnapshot.Paths, "env.AGENT_SECRET")
+
+	// Reject dynamic secret without allowed_secrets.
+	noAllow := &model.HTTPRequest{
+		URL: "https://api.example.com/jobs", Method: "POST",
+		SecretHeaders: map[string]model.SecretHeader{"Authorization": {Secret: "${input.agent_secret}", Prefix: "Bearer "}},
+	}
+	require.ErrorContains(t, ValidateHTTPTemplate(noAllow), "allowed_secrets")
+
+	// Reject duplicate or invalid allowed_secrets and non-allowlisted literal.
+	dupAllow := &model.HTTPRequest{
+		URL: "https://api.example.com/jobs", Method: "POST",
+		SecretHeaders: map[string]model.SecretHeader{"Authorization": {Secret: "${input.s}", AllowedSecrets: []string{"a", "a"}}},
+	}
+	require.Error(t, ValidateHTTPTemplate(dupAllow))
+
+	outside := &model.HTTPRequest{
+		URL: "https://api.example.com/jobs", Method: "POST",
+		SecretHeaders: map[string]model.SecretHeader{"Authorization": {Secret: "other-key", AllowedSecrets: []string{"ai-service-key"}}},
+	}
+	require.ErrorContains(t, ValidateHTTP(outside), "allowed_secrets")
+}
