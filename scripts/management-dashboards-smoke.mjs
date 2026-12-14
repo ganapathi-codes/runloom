@@ -14,9 +14,11 @@ const call=(path,body,team=fixture.team,credential=token)=>fetch(backend+'/api/v
 let runsHook=null;
 // Set apiHook to {match(url,request),reply()} to watch, delay or replace the next matching request; reply can return a response to send instead.
 let apiHook=null;
+let countRequests=0;
 await page.route('**/api/**',async route=>{
  const url=new URL(route.request().url());
  if(runsHook&&url.pathname.endsWith('/runs')&&url.searchParams.has('cursor')){const replacement=await runsHook();if(replacement)return route.fulfill(replacement);}
+ if(url.pathname.endsWith('/run-counts'))countRequests++;
  if(apiHook?.match(url,route.request())){const {reply}=apiHook;apiHook=null;const replacement=await reply(url);if(replacement)return route.fulfill(replacement);}
  if(url.pathname.endsWith('/auth/config'))return route.fulfill({status:503,json:{}});
  if(url.pathname.endsWith('/health'))return route.fulfill({json:{temporal:true,database:true}});
@@ -84,7 +86,9 @@ try {
  await runs.getByText('11 matching runs',{exact:false}).waitFor();
  await next.click();const olderFailed=await pageRows(2);assert.equal(olderFailed.length,1);assert(await next.isDisabled());
  assert.equal(new Set([...firstFailed,...olderFailed]).size,11);
+ const countsBefore=countRequests;
  await runs.getByRole('button',{name:'Previous runs',exact:true}).click();assert.deepEqual(await pageRows(1),firstFailed);
+ assert.equal(countRequests,countsBefore,'Previous reuses the totals instead of counting again');
  // Workflow and run type filters are server-side too: 8 runs of workflow-1, 16 test runs.
  await runs.getByRole('button',{name:'Clear filters',exact:true}).click();await pageRows(1);
  await runs.getByRole('combobox',{name:'Workflow',exact:true}).selectOption('workflow-1');assert.equal((await pageRows(1)).length,8);
@@ -151,6 +155,21 @@ try {
  await runs.getByText('No workflow runs yet. Test a workflow from the builder to get started.',{exact:true}).waitFor();
  assert(refreshed&&!refreshed.searchParams.has('cursor'),'Refresh after a failed team switch starts without the old cursor');
  await shell(`c.selectTeam('${fixture.team}')`);
+ // Terminating a run from page 2 keeps page 2 and refreshes the totals. The fixture has no running runs,
+ // so the opened run's details report it running and the terminate request is answered here.
+ await pageRows(1);await next.click();const secondPage=await pageRows(2);
+ apiHook={match:url=>url.pathname.endsWith('/history'),reply:async url=>{const history=await (await call(url.pathname.replace('/api/v1/studio/','')+url.search)).json();history.run.temporal_status='running';return {json:history};}};
+ await runs.getByRole('button',{name:/^Open run /}).first().click();
+ const details=runs.getByRole('dialog',{name:'Run details'});
+ await details.getByRole('button',{name:'Terminate run',exact:true}).click();
+ await details.getByRole('textbox',{name:'Termination reason'}).fill('Smoke test');
+ apiHook={match:url=>url.pathname.endsWith('/terminate'),reply:()=>({json:{}})};
+ const countsBeforeTerminate=countRequests;
+ await details.getByRole('button',{name:'Confirm termination',exact:true}).click();
+ await details.getByText('Run terminated.',{exact:true}).waitFor();
+ await page.waitForFunction(()=>!window.ng.getComponent(document.querySelector('runloom-run-history')).busy);
+ await component('runloom-run-history','c.close()');
+ assert.deepEqual(await pageRows(2),secondPage);assert(countRequests>countsBeforeTerminate,'Terminate refreshes the totals');
  await page.getByRole('button',{name:'Prompt library',exact:true}).click();
  await library.getByRole('button',{name:'Open prompt Concurrent update',exact:true}).click();
  token='viewer';

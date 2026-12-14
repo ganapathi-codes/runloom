@@ -116,7 +116,8 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
     if (this.nextCursor) void this.load(this.page + 1);
   }
   previousPage(): void {
-    if (this.page) void this.load(this.page - 1);
+    // The filters are unchanged, so the totals are too: don't rerun the costly count.
+    if (this.page) void this.load(this.page - 1, false);
   }
   setSort(sort: typeof this.sort): void {
     this.ascending = this.sort === sort ? !this.ascending : ['workflow', 'status'].includes(sort);
@@ -233,7 +234,7 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
       this.cursors = [...this.cursors.slice(0, page + 1), ...(result.next ? [result.next] : [])];
       this.refreshed = new Date().toISOString();
       this.pageLoad = '';
-      if (this.selectedId && page === 0) await this.open(this.selectedId);
+      if (this.selectedId) await this.open(this.selectedId);
     } catch (e) {
       if (generation === this.generation && request === this.requestGeneration) {
         this.error = errorMessage(e);
@@ -343,7 +344,7 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
       this.terminationOpen = false;
       this.terminationReason = '';
       this.terminationMessage = 'Run terminated.';
-      await this.load();
+      await this.load(this.page, true);
     } catch (error) {
       if (generation !== this.terminationGeneration) return;
       this.terminationMessage = errorMessage(error);
