@@ -159,12 +159,64 @@ func TestAdmissionConformance(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, ok)
 
-			// 8. Reopen verifies durability on disk / database.
-			reopened := openDriverRepo(t, driver, dir)
-			afterReopen, found, err := reopened.Get(ctx, clientID, r6.ID)
+			// 8. Prune removes terminal runs and payload_<id>, records tombstones, preserves active runs and monotonic sequences.
+			isPruned, err := r.IsPruned(ctx, clientID, listed[0].ID)
+			require.NoError(t, err)
+			require.False(t, isPruned)
+			swapped, err := r.Swap(ctx, "payload_"+listed[0].ID, -1, map[string]string{"v": "old"})
+			require.NoError(t, err)
+			require.True(t, swapped)
+			swapped, err = r.Swap(ctx, "payload_"+r6.ID, -1, map[string]string{"v": "active"})
+			require.NoError(t, err)
+			require.True(t, swapped)
+			pruned, err := r.Prune(ctx, time.Now().UTC().Add(time.Minute), 100)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, pruned, 1)
+
+			_, found, err := r.Get(ctx, clientID, listed[0].ID)
+			require.NoError(t, err)
+			require.False(t, found)
+			isPruned, err = r.IsPruned(ctx, clientID, listed[0].ID)
+			require.NoError(t, err)
+			require.True(t, isPruned)
+			isActivePruned, err := r.IsPruned(ctx, clientID, r6.ID)
+			require.NoError(t, err)
+			require.False(t, isActivePruned)
+			var payload map[string]string
+			_, err = r.Read(ctx, "payload_"+listed[0].ID, &payload)
+			require.ErrorIs(t, err, ErrNotFound)
+
+			// Re-reserving a pruned key returns ReservationExpired atomically without creating a duplicate.
+			_, resExpired, err := r.Reserve(ctx, clientID, Run{ID: listed[0].ID, Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 10)
+			require.NoError(t, err)
+			require.Equal(t, ReservationExpired, resExpired)
+
+			// Active run and its payload remain intact.
+			_, found, err = r.Get(ctx, clientID, r6.ID)
 			require.NoError(t, err)
 			require.True(t, found)
-			require.Equal(t, r6.Sequence, afterReopen.Sequence)
+			_, err = r.Read(ctx, "payload_"+r6.ID, &payload)
+			require.NoError(t, err)
+			require.Equal(t, "active", payload["v"])
+
+			// Next sequence strictly exceeds prior max (7, never reuses 1).
+			r7, res, err := r.Reserve(ctx, clientID, Run{ID: "run-after-prune-" + clientID, Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 10)
+			require.NoError(t, err)
+			require.Equal(t, ReservationCreated, res)
+			require.Equal(t, int64(7), r7.Sequence)
+
+			// 9. Reopen verifies durability of runs and prune tombstones on disk / database.
+			reopened := openDriverRepo(t, driver, dir)
+			afterReopen, found, err := reopened.Get(ctx, clientID, r7.ID)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, r7.Sequence, afterReopen.Sequence)
+			_, resExpiredAfterReopen, err := reopened.Reserve(ctx, clientID, Run{ID: listed[0].ID, Fingerprint: "fp", DefinitionID: "main", Version: 1, Status: "pending"}, 10)
+			require.NoError(t, err)
+			require.Equal(t, ReservationExpired, resExpiredAfterReopen)
+			isPrunedAfterReopen, err := reopened.IsPruned(ctx, clientID, listed[0].ID)
+			require.NoError(t, err)
+			require.True(t, isPrunedAfterReopen)
 		})
 	}
 }
@@ -190,6 +242,10 @@ func TestAdmissionLegacyMigration(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, found)
 			require.Equal(t, int64(9), gotB.Sequence)
+			// Legacy terminal runs use migration time for terminal_at so old long-running runs are not pruned immediately.
+			pruned, err := r.Prune(ctx, time.Now().UTC().Add(-24*time.Hour), 100)
+			require.NoError(t, err)
+			require.Equal(t, 0, pruned)
 			_, foundA, err := r.Get(ctx, clientID, "run-a")
 			require.NoError(t, err)
 			require.True(t, foundA)
@@ -525,4 +581,246 @@ func TestAdmissionLegacyRateMigration(t *testing.T) {
 			require.Equal(t, int32(2), allowedCount.Load())
 		})
 	}
+}
+
+func TestFileAdmissionInterruptedPruneCleansPayload(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	r := openDriverRepo(t, "file", dir)
+	_, _, err := r.Reserve(ctx, "sample", Run{ID: "a", Status: "completed"}, 10)
+	require.NoError(t, err)
+	_, err = r.Swap(ctx, "payload_a", -1, map[string]string{"input": "sample"})
+	require.NoError(t, err)
+	require.NoError(t, r.Close(ctx))
+
+	// Simulate an interrupted prune where tombstone exists and run file was removed before payload unlink.
+	acc := filepath.Join(dir, "_consumers", "admission", "sample")
+	require.NoError(t, os.MkdirAll(filepath.Join(acc, "pruned"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(acc, "pruned", "a"), nil, 0600))
+	require.NoError(t, os.Remove(filepath.Join(acc, "runs", "a.json")))
+
+	fresh := openDriverRepo(t, "file", dir)
+	_, err = fresh.Prune(ctx, time.Now().Add(time.Hour), 100)
+	require.NoError(t, err)
+	var payload map[string]string
+	_, err = fresh.Read(ctx, "payload_a", &payload)
+	require.ErrorIs(t, err, ErrNotFound, "retention recovery must remove orphaned payload")
+
+	// Tombstone protection must remain intact after recovery.
+	_, res, err := fresh.Reserve(ctx, "sample", Run{ID: "a", Status: "pending"}, 10)
+	require.NoError(t, err)
+	require.Equal(t, ReservationExpired, res)
+
+	// Cut B: tombstone written before either payload_b.json or runs/b.json was removed.
+	_, _, err = fresh.Reserve(ctx, "sample", Run{ID: "b", Status: "completed"}, 10)
+	require.NoError(t, err)
+	_, err = fresh.Swap(ctx, "payload_b", -1, map[string]string{"input": "b"})
+	require.NoError(t, err)
+	require.NoError(t, fresh.Close(ctx))
+	require.NoError(t, os.WriteFile(filepath.Join(acc, "pruned", "b"), nil, 0600))
+
+	fenced := openDriverRepo(t, "file", dir)
+	_, found, err := fenced.Get(ctx, "sample", "b")
+	require.NoError(t, err)
+	require.False(t, found, "tombstone must fence surviving run file immediately on reopen")
+	_, res, err = fenced.Reserve(ctx, "sample", Run{ID: "b", Status: "pending"}, 10)
+	require.NoError(t, err)
+	require.Equal(t, ReservationExpired, res)
+	_, err = fenced.Prune(ctx, time.Now().Add(time.Hour), 100)
+	require.NoError(t, err)
+	_, err = fenced.Read(ctx, "payload_b", &payload)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, statErr := os.Stat(filepath.Join(acc, "runs", "b.json"))
+	require.True(t, os.IsNotExist(statErr), "interrupted prune must also unlink surviving run file")
+}
+
+func TestFileAdmissionLiveCacheAfterUnlinkFailure(t *testing.T) {
+	t.Run("payload_unlink_failure_updates_live_cache_and_retries_cleanup", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		repo := openDriverRepo(t, "file", dir)
+		_, _, err := repo.Reserve(ctx, "sample", Run{ID: "a", Status: "completed"}, 10)
+		require.NoError(t, err)
+		payload := filepath.Join(dir, "_consumers", "payload_a.json")
+		fixture := filepath.Join(payload, "fixture")
+		require.NoError(t, os.MkdirAll(payload, 0700))
+		require.NoError(t, os.WriteFile(fixture, nil, 0600))
+
+		_, err = repo.Prune(ctx, time.Now().Add(time.Hour), 100)
+		require.Error(t, err)
+		marker := filepath.Join(dir, "_consumers", "admission", "sample", "pruned", "a")
+		runFile := filepath.Join(dir, "_consumers", "admission", "sample", "runs", "a.json")
+		require.FileExists(t, marker)
+
+		// Live cache must immediately observe the durable prune marker without reopening.
+		expired, err := repo.IsPruned(ctx, "sample", "a")
+		require.NoError(t, err)
+		_, found, err := repo.Get(ctx, "sample", "a")
+		require.NoError(t, err)
+		require.True(t, expired)
+		require.False(t, found)
+		_, res, err := repo.Reserve(ctx, "sample", Run{ID: "a", Status: "pending"}, 10)
+		require.NoError(t, err)
+		require.Equal(t, ReservationExpired, res)
+
+		// Retrying while the obstruction remains must still surface the cleanup error.
+		_, err = repo.Prune(ctx, time.Now().Add(time.Hour), 100)
+		require.Error(t, err)
+
+		// Clearing the obstruction lets a later prune remove both the payload and leftover run file.
+		require.NoError(t, os.Remove(fixture))
+		_, err = repo.Prune(ctx, time.Now().Add(time.Hour), 100)
+		require.NoError(t, err)
+		_, statErr := os.Stat(payload)
+		require.True(t, os.IsNotExist(statErr), "retry prune must remove leftover payload entry")
+		_, statErr = os.Stat(runFile)
+		require.True(t, os.IsNotExist(statErr), "retry prune must remove leftover run file")
+		require.FileExists(t, marker)
+	})
+
+	t.Run("run_unlink_failure_updates_live_cache_and_retries_cleanup", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		repo := openDriverRepo(t, "file", dir)
+		_, _, err := repo.Reserve(ctx, "sample", Run{ID: "b", Status: "completed"}, 10)
+		require.NoError(t, err)
+		_, err = repo.Swap(ctx, "payload_b", -1, map[string]string{"input": "b"})
+		require.NoError(t, err)
+
+		runPath := filepath.Join(dir, "_consumers", "admission", "sample", "runs", "b.json")
+		require.NoError(t, os.Remove(runPath))
+		require.NoError(t, os.MkdirAll(runPath, 0700))
+		fixture := filepath.Join(runPath, "fixture")
+		require.NoError(t, os.WriteFile(fixture, nil, 0600))
+
+		_, err = repo.Prune(ctx, time.Now().Add(time.Hour), 100)
+		require.Error(t, err)
+		marker := filepath.Join(dir, "_consumers", "admission", "sample", "pruned", "b")
+		require.FileExists(t, marker)
+
+		expired, err := repo.IsPruned(ctx, "sample", "b")
+		require.NoError(t, err)
+		_, found, err := repo.Get(ctx, "sample", "b")
+		require.NoError(t, err)
+		require.True(t, expired)
+		require.False(t, found)
+
+		// Payload was already removed before the run-file unlink failed.
+		var payload map[string]string
+		_, err = repo.Read(ctx, "payload_b", &payload)
+		require.ErrorIs(t, err, ErrNotFound)
+
+		// Retrying while obstructed still errors; clearing obstruction removes the leftover run entry.
+		_, err = repo.Prune(ctx, time.Now().Add(time.Hour), 100)
+		require.Error(t, err)
+		require.NoError(t, os.Remove(fixture))
+		_, err = repo.Prune(ctx, time.Now().Add(time.Hour), 100)
+		require.NoError(t, err)
+		_, statErr := os.Stat(runPath)
+		require.True(t, os.IsNotExist(statErr), "retry prune must remove leftover run entry")
+		require.FileExists(t, marker)
+	})
+}
+
+func TestFileAdmissionPruneContinuesPastStuckPayload(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	r := openDriverRepo(t, "file", dir)
+	// 1. A payload that cannot be removed (a non-empty directory) fails the first prune after its tombstone.
+	_, _, err := r.Reserve(ctx, "first-account", Run{ID: "first-run", Status: "completed"}, 1)
+	require.NoError(t, err)
+	stuck := filepath.Join(dir, "_consumers", "payload_first-run.json")
+	require.NoError(t, os.Mkdir(stuck, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(stuck, "obstruction"), nil, 0600))
+	cutoff := time.Now().Add(time.Hour)
+	_, err = r.Prune(ctx, cutoff, 100)
+	require.Error(t, err)
+	marked, err := r.IsPruned(ctx, "first-account", "first-run")
+	require.NoError(t, err)
+	require.True(t, marked)
+
+	// 2. Later passes still prune other accounts, live and after reopening, and keep reporting the stuck file.
+	_, _, err = r.Reserve(ctx, "other-account", Run{ID: "other-run", Status: "completed"}, 1)
+	require.NoError(t, err)
+	_, _, err = r.Reserve(ctx, "third-account", Run{ID: "third-run", Status: "completed"}, 1)
+	require.NoError(t, err)
+	count, err := r.Prune(ctx, cutoff, 100)
+	require.Error(t, err)
+	require.Equal(t, 2, count)
+	reopened := openDriverRepo(t, "file", dir)
+	count, err = reopened.Prune(ctx, cutoff, 100)
+	require.Error(t, err)
+	require.Zero(t, count)
+	for _, repo := range []Repository{r, reopened} {
+		for account, run := range map[string]string{"other-account": "other-run", "third-account": "third-run"} {
+			marked, err := repo.IsPruned(ctx, account, run)
+			require.NoError(t, err)
+			require.True(t, marked, account)
+		}
+	}
+
+	// 3. Once the obstruction is gone, the next pass cleans the leftover payload and succeeds.
+	require.NoError(t, os.RemoveAll(stuck))
+	_, err = r.Prune(ctx, cutoff, 100)
+	require.NoError(t, err)
+	require.NoFileExists(t, stuck)
+}
+
+func TestFileAdmissionPruneSkipsBrokenAccount(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	r := openDriverRepo(t, "file", dir)
+	consumers := filepath.Join(dir, "_consumers")
+	for _, id := range []string{"good-run", "shared-run"} {
+		_, _, err := r.Reserve(ctx, "good-account", Run{ID: id, Status: "completed"}, 2)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(consumers, "payload_"+id+".json"), []byte("{}"), 0600))
+	}
+	// A corrupt run file makes one account fail to load. It still lists shared-run.
+	brokenRuns := filepath.Join(consumers, "admission", "broken-account", "runs")
+	require.NoError(t, os.MkdirAll(brokenRuns, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(brokenRuns, "shared-run.json"), []byte("{"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(consumers, "admission", "broken-account", "head.json"), []byte("{}"), 0600))
+
+	// The healthy account is pruned in full; only the payload the broken account lists stays.
+	count, err := openDriverRepo(t, "file", dir).Prune(ctx, time.Now().Add(time.Hour), 100)
+	require.Error(t, err)
+	require.Equal(t, 2, count)
+	for _, id := range []string{"good-run", "shared-run"} {
+		require.NoFileExists(t, filepath.Join(consumers, "admission", "good-account", "runs", id+".json"))
+	}
+	require.NoFileExists(t, filepath.Join(consumers, "payload_good-run.json"))
+	require.FileExists(t, filepath.Join(consumers, "payload_shared-run.json"))
+
+	// Once the broken account loads again, the orphan pass removes the payload it no longer lists.
+	require.NoError(t, os.Remove(filepath.Join(brokenRuns, "shared-run.json")))
+	_, err = openDriverRepo(t, "file", dir).Prune(ctx, time.Now().Add(time.Hour), 100)
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(consumers, "payload_shared-run.json"))
+}
+
+// When even a broken account's run IDs are unknown, a pass deletes no shared file.
+func TestFileAdmissionPruneKeepsFilesWhenBrokenAccountIsUnlisted(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	r := openDriverRepo(t, "file", dir)
+	consumers := filepath.Join(dir, "_consumers")
+	_, _, err := r.Reserve(ctx, "good-account", Run{ID: "good-run", Status: "completed"}, 1)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(consumers, "payload_good-run.json"), []byte("{}"), 0600))
+	// A runs path that is a file cannot be listed.
+	brokenDir := filepath.Join(consumers, "admission", "broken-account")
+	require.NoError(t, os.MkdirAll(brokenDir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(brokenDir, "runs"), nil, 0600))
+
+	_, err = openDriverRepo(t, "file", dir).Prune(ctx, time.Now().Add(time.Hour), 100)
+	require.Error(t, err)
+	marked, err := openDriverRepo(t, "file", dir).IsPruned(ctx, "good-account", "good-run")
+	require.NoError(t, err)
+	require.True(t, marked)
+	require.FileExists(t, filepath.Join(consumers, "payload_good-run.json"))
+
+	// After the broken account is repaired, the orphan pass cleans the payload and run file.
+	require.NoError(t, os.Remove(filepath.Join(brokenDir, "runs")))
+	_, err = openDriverRepo(t, "file", dir).Prune(ctx, time.Now().Add(time.Hour), 100)
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(consumers, "payload_good-run.json"))
+	require.NoFileExists(t, filepath.Join(consumers, "admission", "good-account", "runs", "good-run.json"))
 }

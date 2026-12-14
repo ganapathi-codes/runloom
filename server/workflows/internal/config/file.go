@@ -32,7 +32,7 @@ RUNLOOM_LLM_API_KEY_FILE RUNLOOM_LLM_PRICING_FILE RUNLOOM_SMTP_HOST
 RUNLOOM_SMTP_PORT RUNLOOM_SMTP_FROM RUNLOOM_SMTP_TLS RUNLOOM_SMTP_USERNAME
 RUNLOOM_REVIEW_UPLOAD_MAX_MB RUNLOOM_SMTP_PASSWORD_FILE RUNLOOM_SMTP_ALLOWED_DOMAINS RUNLOOM_CODE_RUNNER RUNLOOM_CODE_MAX_CONCURRENT RUNLOOM_CODE_MAX_PER_TEAM
 RUNLOOM_AUTH_URL RUNLOOM_WORKFLOWS_URL RUNLOOM_MANAGEMENT_URL
-RUNLOOM_SERVICE_TOKEN_FILE RUNLOOM_SERVICE_TRUST_FILE RUNLOOM_PAYLOAD_KEYRING_FILE RUNLOOM_ALLOW_LEGACY_PAYLOADS`)
+RUNLOOM_SERVICE_TOKEN_FILE RUNLOOM_SERVICE_TRUST_FILE RUNLOOM_PAYLOAD_KEYRING_FILE RUNLOOM_ALLOW_LEGACY_PAYLOADS RUNLOOM_CONSUMER_RUN_RETENTION_DAYS`)
 
 // Initialize loads RUNLOOM_CONFIG_FILE and sorted config.d/*.yaml fragments beside
 // it. Mounted mode does not inherit ambient environment settings or secret values.
@@ -41,7 +41,10 @@ func Initialize() error {
 	path := os.Getenv("RUNLOOM_CONFIG_FILE")
 	if path == "" {
 		mounted.Store(nil)
-		return validateTeamLimits(os.Getenv)
+		if err := validateTeamLimits(os.Getenv); err != nil {
+			return err
+		}
+		return validateConsumerRetention(os.Getenv)
 	}
 	values := map[string]string{}
 	if err := readConfig(path, values); err != nil {
@@ -67,6 +70,9 @@ func Initialize() error {
 		return errors.New("database configuration requires RUNLOOM_DATABASE_URL_FILE")
 	}
 	if err := validateTeamLimits(func(key string) string { return values[key] }); err != nil {
+		return err
+	}
+	if err := validateConsumerRetention(func(key string) string { return values[key] }); err != nil {
 		return err
 	}
 	mounted.Store(&values)
@@ -135,4 +141,25 @@ func parseTeamLimit(key, value string) (int, error) {
 		return 0, fmt.Errorf("%s must be a positive integer", key)
 	}
 	return limit, nil
+}
+
+func validateConsumerRetention(value func(string) string) error {
+	raw := strings.TrimSpace(value("RUNLOOM_CONSUMER_RUN_RETENTION_DAYS"))
+	if raw == "" {
+		return nil
+	}
+	days, err := strconv.Atoi(raw)
+	if err != nil || days < 1 || days > 36500 {
+		return fmt.Errorf("RUNLOOM_CONSUMER_RUN_RETENTION_DAYS must be an integer from 1 to 36500")
+	}
+	temporalDays := 30
+	if rawTemporal := strings.TrimSpace(value("TEMPORAL_RETENTION_DAYS")); rawTemporal != "" {
+		if parsed, err := strconv.Atoi(rawTemporal); err == nil && parsed > 0 {
+			temporalDays = parsed
+		}
+	}
+	if days < temporalDays+1 {
+		return fmt.Errorf("RUNLOOM_CONSUMER_RUN_RETENTION_DAYS must be at least TEMPORAL_RETENTION_DAYS + 1 (%d)", temporalDays+1)
+	}
+	return nil
 }

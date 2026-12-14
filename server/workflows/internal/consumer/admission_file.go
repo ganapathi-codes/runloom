@@ -34,8 +34,9 @@ type fileRunEntry struct {
 }
 
 type fileAccount struct {
-	head fileHead
-	runs map[string]*fileRunEntry
+	head   fileHead
+	runs   map[string]*fileRunEntry
+	pruned map[string]struct{}
 }
 
 type fileRate struct {
@@ -110,7 +111,16 @@ func (f *fileAdmissions) loadAccountLocked(clientID string) (*fileAccount, error
 	if headMissing {
 		head.ReconcileAt = time.Unix(0, 0).UTC()
 	}
-	acc := &fileAccount{head: head, runs: map[string]*fileRunEntry{}}
+	acc := &fileAccount{head: head, runs: map[string]*fileRunEntry{}, pruned: map[string]struct{}{}}
+	if prunedEntries, pErr := os.ReadDir(filepath.Join(accDir, "pruned")); pErr == nil {
+		for _, de := range prunedEntries {
+			if !de.IsDir() {
+				acc.pruned[de.Name()] = struct{}{}
+			}
+		}
+	} else if !errors.Is(pErr, os.ErrNotExist) {
+		return nil, pErr
+	}
 	entries, err := os.ReadDir(runsDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -122,6 +132,9 @@ func (f *fileAdmissions) loadAccountLocked(clientID string) (*fileAccount, error
 			continue
 		}
 		runID := strings.TrimSuffix(de.Name(), ".json")
+		if _, isPruned := acc.pruned[runID]; isPruned {
+			continue
+		}
 		raw, rErr := os.ReadFile(filepath.Join(runsDir, de.Name()))
 		if rErr != nil {
 			return nil, rErr
@@ -156,6 +169,9 @@ func (f *fileAdmissions) loadAccountLocked(clientID string) (*fileAccount, error
 			now := time.Now().UTC()
 			for _, run := range legacyRuns {
 				if _, exists := acc.runs[run.ID]; exists {
+					continue
+				}
+				if _, pruned := acc.pruned[run.ID]; pruned {
 					continue
 				}
 				if run.Sequence <= 0 || usedSeq[run.Sequence] {
@@ -229,6 +245,35 @@ func (f *fileAdmissions) readLegacyLocked(clientID string) ([]Run, int, int64, e
 	return runs, active, nextSeq, nil
 }
 
+// accountRunIDsLocked lists the run IDs an account can still use without parsing its
+// files, so an account that fails to load protects only its own shared payloads.
+func (f *fileAdmissions) accountRunIDsLocked(clientID string) ([]string, error) {
+	accDir := f.accountDir(clientID)
+	entries, err := os.ReadDir(filepath.Join(accDir, "runs"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var ids []string
+	for _, de := range entries {
+		if !de.IsDir() && strings.HasSuffix(de.Name(), ".json") {
+			ids = append(ids, strings.TrimSuffix(de.Name(), ".json"))
+		}
+	}
+	// Until head.json exists, the legacy ledger can still hold runs that are not in runs/.
+	if _, err := os.Stat(filepath.Join(accDir, "head.json")); errors.Is(err, os.ErrNotExist) {
+		legacy, _, _, lErr := f.readLegacyLocked(clientID)
+		if lErr != nil {
+			return nil, lErr
+		}
+		for _, run := range legacy {
+			ids = append(ids, run.ID)
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func (f *fileAdmissions) saveHeadLocked(clientID string, head fileHead) error {
 	raw, err := json.Marshal(head)
 	if err != nil {
@@ -275,12 +320,26 @@ func (f *fileAdmissions) Get(_ context.Context, clientID, runID string) (Run, bo
 	return entry.run, true, nil
 }
 
+func (f *fileAdmissions) IsPruned(_ context.Context, clientID, runID string) (bool, error) {
+	fileMu.Lock()
+	defer fileMu.Unlock()
+	acc, err := f.loadAccountLocked(clientID)
+	if err != nil {
+		return false, err
+	}
+	_, pruned := acc.pruned[runID]
+	return pruned, nil
+}
+
 func (f *fileAdmissions) Reserve(_ context.Context, clientID string, run Run, limit int) (Run, Reservation, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 	acc, err := f.loadAccountLocked(clientID)
 	if err != nil {
 		return Run{}, 0, err
+	}
+	if _, expired := acc.pruned[run.ID]; expired {
+		return Run{}, ReservationExpired, nil
 	}
 	if existing, ok := acc.runs[run.ID]; ok {
 		return existing.run, ReservationExisting, nil
@@ -644,4 +703,223 @@ func (f *fileAdmissions) Hit(_ context.Context, clientID string, minute int64, l
 		return false, err
 	}
 	return allowed, nil
+}
+
+func (f *fileAdmissions) Prune(_ context.Context, before time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	fileMu.Lock()
+	defer fileMu.Unlock()
+	root := filepath.Join(f.dir, "admission")
+	clients, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	type candidate struct {
+		clientID string
+		runID    string
+		termAt   time.Time
+	}
+	// One stuck file or broken account must not stop retention for other runs or
+	// accounts: note the first error, keep going, and return it after the pass.
+	// Tombstones are written first, so a skipped cleanup is retried by the orphan
+	// pass below on a later run.
+	var firstErr error
+	note := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	loadFailed := false
+	cutoff := before.UTC()
+	var doomed []candidate
+	allPruned := map[string]struct{}{}
+	liveCount := map[string]int{}
+	for _, de := range clients {
+		if !de.IsDir() || !ValidKey(de.Name()) {
+			continue
+		}
+		acc, err := f.loadAccountLocked(de.Name())
+		if err != nil {
+			note(err)
+			// Keep the shared payload of every run the broken account lists, and prune the
+			// others. Only when even its run IDs are unknown does this pass delete no shared
+			// payload or run files.
+			ids, idErr := f.accountRunIDsLocked(de.Name())
+			if idErr != nil {
+				note(idErr)
+				loadFailed = true
+				continue
+			}
+			for _, id := range ids {
+				liveCount[id]++
+			}
+			continue
+		}
+		for id := range acc.pruned {
+			allPruned[id] = struct{}{}
+		}
+		for id, entry := range acc.runs {
+			liveCount[id]++
+			if entry.terminalAt != nil && entry.terminalAt.Before(cutoff) {
+				doomed = append(doomed, candidate{clientID: de.Name(), runID: id, termAt: *entry.terminalAt})
+			}
+		}
+	}
+	// Reconcile any orphaned payload_<id>.json or runs/<id>.json left behind by an
+	// interrupted or failed prior prune whose tombstone already exists on disk.
+	if len(allPruned) > 0 && !loadFailed {
+		dirEntries, rErr := os.ReadDir(f.dir)
+		if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+			note(rErr)
+		}
+		cleanedOrphan := false
+		for _, de := range dirEntries {
+			if !strings.HasPrefix(de.Name(), "payload_") || !strings.HasSuffix(de.Name(), ".json") {
+				continue
+			}
+			runID := strings.TrimSuffix(strings.TrimPrefix(de.Name(), "payload_"), ".json")
+			if _, ok := allPruned[runID]; !ok || liveCount[runID] > 0 {
+				continue
+			}
+			if err := os.Remove(filepath.Join(f.dir, de.Name())); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					note(err)
+				}
+				continue
+			}
+			cleanedOrphan = true
+		}
+		if cleanedOrphan {
+			if err := syncDir(f.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+				note(err)
+			}
+		}
+		for _, de := range clients {
+			if !de.IsDir() || !ValidKey(de.Name()) {
+				continue
+			}
+			acc := f.fileCache[de.Name()]
+			if acc == nil || len(acc.pruned) == 0 {
+				continue
+			}
+			runsDir := filepath.Join(f.accountDir(de.Name()), "runs")
+			runEntries, rErr := os.ReadDir(runsDir)
+			if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				note(rErr)
+				continue
+			}
+			cleanedRun := false
+			for _, re := range runEntries {
+				if !strings.HasSuffix(re.Name(), ".json") {
+					continue
+				}
+				rid := strings.TrimSuffix(re.Name(), ".json")
+				if _, ok := acc.pruned[rid]; !ok {
+					continue
+				}
+				if err := os.Remove(filepath.Join(runsDir, re.Name())); err != nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						note(err)
+					}
+					continue
+				}
+				cleanedRun = true
+			}
+			if cleanedRun {
+				if err := syncDir(runsDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+					note(err)
+				}
+			}
+		}
+	}
+	if len(doomed) == 0 {
+		return 0, firstErr
+	}
+	if len(doomed) > limit {
+		sort.Slice(doomed, func(i, j int) bool {
+			if !doomed[i].termAt.Equal(doomed[j].termAt) {
+				return doomed[i].termAt.Before(doomed[j].termAt)
+			}
+			return doomed[i].runID < doomed[j].runID
+		})
+		doomed = doomed[:limit]
+	}
+	syncedPrunedParent := map[string]bool{}
+	affectedRunsDir := map[string]struct{}{}
+	removedPayload := false
+	syncRemovals := func() error {
+		if removedPayload {
+			if err := syncDir(f.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		for runsDir := range affectedRunsDir {
+			if err := syncDir(runsDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return nil
+	}
+	pruned := 0
+	for _, c := range doomed {
+		accDir := f.accountDir(c.clientID)
+		prunedDir := filepath.Join(accDir, "pruned")
+		if !syncedPrunedParent[c.clientID] {
+			if err := os.MkdirAll(prunedDir, 0700); err != nil {
+				note(err)
+				continue
+			}
+			// Persist the pruned/ directory entry inside accDir before removing any payload or run file.
+			if err := syncDir(accDir); err != nil {
+				note(err)
+				continue
+			}
+			syncedPrunedParent[c.clientID] = true
+		}
+		// Write tombstone marker durably first so crashes never allow duplicate starts.
+		if err := writeFileAtomic(filepath.Join(prunedDir, c.runID), nil); err != nil {
+			note(err)
+			continue
+		}
+		// Update the live cache as soon as the tombstone is durable so reads and retries
+		// observe the pruned state immediately even if file cleanup below fails.
+		if acc, ok := f.fileCache[c.clientID]; ok {
+			acc.pruned[c.runID] = struct{}{}
+			delete(acc.runs, c.runID)
+		}
+		if loadFailed {
+			continue
+		}
+		liveCount[c.runID]--
+		// Remove start payload before dropping the run record so interrupted cleanups can always retry.
+		if liveCount[c.runID] <= 0 {
+			if err := os.Remove(filepath.Join(f.dir, "payload_"+c.runID+".json")); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					note(err)
+					continue
+				}
+			} else {
+				removedPayload = true
+			}
+		}
+		runsDir := filepath.Join(accDir, "runs")
+		if err := os.Remove(filepath.Join(runsDir, c.runID+".json")); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				note(err)
+				continue
+			}
+		} else {
+			affectedRunsDir[runsDir] = struct{}{}
+		}
+		pruned++
+	}
+	if err := syncRemovals(); err != nil {
+		note(err)
+	}
+	return pruned, firstErr
 }
