@@ -11,23 +11,34 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-func openDriverRepo(t *testing.T, driver, dir string) Repository {
+func driverRepoOpener(t *testing.T, driver string) func(string) Repository {
 	t.Helper()
 	connection := ""
+	database := "runloom_consumer_tests"
 	if driver != "file" {
 		connection = os.Getenv("RUNLOOM_TEST_" + map[string]string{"postgres": "POSTGRES", "mongodb": "MONGODB"}[driver] + "_URL")
 		if connection == "" {
 			t.Skip("database integration not configured")
 		}
+		connection, database = testdb.Isolate(t, driver, connection)
 	}
-	repo, err := Open(context.Background(), driver, connection, "runloom_consumer_tests", dir)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = repo.Close(context.Background()) })
-	return repo
+	return func(dir string) Repository {
+		t.Helper()
+		repo, err := Open(context.Background(), driver, connection, database, dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = repo.Close(context.Background()) })
+		return repo
+	}
+}
+
+func openDriverRepo(t *testing.T, driver, dir string) Repository {
+	t.Helper()
+	return driverRepoOpener(t, driver)(dir)
 }
 
 func TestAdmissionConformance(t *testing.T) {
@@ -35,7 +46,8 @@ func TestAdmissionConformance(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			ctx := context.Background()
 			dir := t.TempDir()
-			r := openDriverRepo(t, driver, dir)
+			openRepo := driverRepoOpener(t, driver)
+			r := openRepo(dir)
 			clientID := "client-" + uuid.NewString()
 
 			// 1. Reserve enforces quota concurrently across distinct keys and returns Existing for duplicate keys.
@@ -206,7 +218,7 @@ func TestAdmissionConformance(t *testing.T) {
 			require.Equal(t, int64(7), r7.Sequence)
 
 			// 9. Reopen verifies durability of runs and prune tombstones on disk / database.
-			reopened := openDriverRepo(t, driver, dir)
+			reopened := openRepo(dir)
 			afterReopen, found, err := reopened.Get(ctx, clientID, r7.ID)
 			require.NoError(t, err)
 			require.True(t, found)
@@ -468,7 +480,8 @@ func TestMongoAdmissionLateMigratorCannotRestoreReleasedRun(t *testing.T) {
 // Replicas that migrate the same large legacy ledger at once converge on one complete copy.
 func TestMongoAdmissionConcurrentMigratorsConverge(t *testing.T) {
 	ctx := context.Background()
-	repos := []Repository{openDriverRepo(t, "mongodb", t.TempDir()), openDriverRepo(t, "mongodb", t.TempDir())}
+	openRepo := driverRepoOpener(t, "mongodb")
+	repos := []Repository{openRepo(t.TempDir()), openRepo(t.TempDir())}
 	clientID := "concurrent-" + uuid.NewString()
 	t.Cleanup(func() { dropMongoClient(repos[0].(*repository).admissions.(*mongoAdmissions), clientID) })
 	legacy := NewLedger()

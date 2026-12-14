@@ -2,18 +2,13 @@ package localadmin
 
 import (
 	"context"
-	"database/sql"
-	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/itsneel/runloom/auth/internal/access"
-	"github.com/google/uuid"
+	"github.com/itsneel/runloom/auth/internal/testdb"
 	"github.com/stretchr/testify/require"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 func TestDatabaseBootstrap(t *testing.T) {
@@ -28,31 +23,7 @@ func TestDatabaseBootstrap(t *testing.T) {
 				t.Skip("local integration database URL not configured")
 			}
 			ctx := context.Background()
-			name := "runloom_local_admin_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-			if driver == "postgres" {
-				db, err := sql.Open("pgx", address)
-				require.NoError(t, err)
-				_, err = db.ExecContext(ctx, `CREATE SCHEMA "`+name+`"`)
-				require.NoError(t, err)
-				t.Cleanup(func() {
-					_, err := db.ExecContext(ctx, `DROP SCHEMA "`+name+`" CASCADE`)
-					require.NoError(t, err)
-					require.NoError(t, db.Close())
-				})
-				u, err := url.Parse(address)
-				require.NoError(t, err)
-				q := u.Query()
-				q.Set("search_path", name)
-				u.RawQuery = q.Encode()
-				address = u.String()
-			} else {
-				client, err := mongo.Connect(options.Client().ApplyURI(address))
-				require.NoError(t, err)
-				t.Cleanup(func() {
-					require.NoError(t, client.Database(name).Drop(ctx))
-					require.NoError(t, client.Disconnect(ctx))
-				})
-			}
+			address, name := testdb.Isolate(t, driver, address)
 			repositories := make([]access.Repository, 2)
 			for i := range repositories {
 				r, err := access.Open(ctx, driver, address, name, "")

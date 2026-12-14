@@ -7,10 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/itsneel/runloom/workflows/internal/authoring"
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/itsneel/runloom/workflows/internal/store"
-	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -26,6 +27,7 @@ func TestLiveAuthoringRollsBack(t *testing.T) {
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
 	parentID := "parent-" + suffix
 	if uri := os.Getenv("RUNLOOM_TEST_POSTGRES_URL"); uri != "" {
+		uri, _ = testdb.Isolate(t, "postgres", uri)
 		backend, err = store.NewPostgres(ctx, uri)
 		require.NoError(t, err)
 		db, e := sql.Open("pgx", uri)

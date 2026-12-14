@@ -3,6 +3,7 @@ package consumer
 import (
 	"context"
 	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"os"
 	"sync"
@@ -22,6 +23,9 @@ func TestRepositoryCAS(t *testing.T) {
 			ctx := context.Background()
 			dir := t.TempDir()
 			database := "runloom_consumer_tests"
+			if driver != "file" {
+				connection, database = testdb.Isolate(t, driver, connection)
+			}
 			r, err := Open(ctx, driver, connection, database, dir)
 			require.NoError(t, err)
 			defer r.Close(ctx)

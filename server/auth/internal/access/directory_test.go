@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"testing"
+
+	"github.com/itsneel/runloom/auth/internal/testdb"
 )
 
 func exerciseDirectory(t *testing.T, r Repository) {
@@ -125,7 +127,8 @@ func TestDatabaseDirectory(t *testing.T) {
 			if url == "" {
 				t.Skip("disposable database URL not configured")
 			}
-			r, err := Open(context.Background(), test.driver, url, "runloom_access_test", t.TempDir())
+			url, name := testdb.Isolate(t, test.driver, url)
+			r, err := Open(context.Background(), test.driver, url, name, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}

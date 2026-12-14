@@ -6,14 +6,14 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/itsneel/runloom/workflows/internal/api"
 	"github.com/itsneel/runloom/workflows/internal/authoring"
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/itsneel/runloom/workflows/internal/store"
-	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/testdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,9 +47,11 @@ func TestLiveWorkflowCreateAndUpdate(t *testing.T) {
 	var backend store.Backend
 	var err error
 	if uri := os.Getenv("RUNLOOM_TEST_POSTGRES_URL"); uri != "" {
-		backend, err = store.NewPostgres(ctx, uri)
+		address, _ := testdb.Isolate(t, "postgres", uri)
+		backend, err = store.NewPostgres(ctx, address)
 	} else if uri := os.Getenv("RUNLOOM_TEST_MONGODB_URL"); uri != "" {
-		backend, err = store.NewMongo(ctx, uri, "lumi_test_"+strings.ReplaceAll(uuid.NewString(), "-", ""))
+		address, name := testdb.Isolate(t, "mongodb", uri)
+		backend, err = store.NewMongo(ctx, address, name)
 	} else {
 		t.Skip("disposable database required")
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/itsneel/runloom/workflows/internal/model"
+	"github.com/itsneel/runloom/workflows/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -82,7 +83,8 @@ func TestPostgresStoreContract(t *testing.T) {
 	if url == "" {
 		t.Skip("RUNLOOM_TEST_POSTGRES_URL is not configured")
 	}
-	values, err := NewPostgres(context.Background(), url)
+	address, _ := testdb.Isolate(t, "postgres", url)
+	values, err := NewPostgres(context.Background(), address)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, values.Close(context.Background())) })
 	exerciseDatabaseStore(t, values)

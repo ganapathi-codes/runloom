@@ -2,8 +2,9 @@ package store
 
 import (
 	"context"
-	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/model"
+	"github.com/itsneel/runloom/workflows/internal/testdb"
 	"github.com/stretchr/testify/require"
 	"os"
 	"testing"
@@ -18,13 +19,17 @@ func TestTeamIsolation(t *testing.T) {
 			}
 			ctx := context.Background()
 			root := t.TempDir()
-			first, err := OpenTeam(ctx, test.driver, url, "runloom_team_test", root, uuid.NewString())
+			database := "runloom_team_test"
+			if test.variable != "" {
+				url, database = testdb.Isolate(t, test.driver, url)
+			}
+			first, err := OpenTeam(ctx, test.driver, url, database, root, uuid.NewString())
 			require.NoError(t, err)
 			defer first.Close(ctx)
-			second, err := OpenTeam(ctx, test.driver, url, "runloom_team_test", root, uuid.NewString())
+			second, err := OpenTeam(ctx, test.driver, url, database, root, uuid.NewString())
 			require.NoError(t, err)
 			defer second.Close(ctx)
-			legacy, err := Open(ctx, test.driver, url, "runloom_team_test", root)
+			legacy, err := Open(ctx, test.driver, url, database, root)
 			require.NoError(t, err)
 			defer legacy.Close(ctx)
 			value := model.Definition{SchemaVersion: "1.0", ID: "same-id", Name: "First team", Steps: []model.Step{{ID: "echo", Type: "activity", Activity: "runloom.echo"}}}

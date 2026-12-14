@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/itsneel/runloom/auth/internal/access"
+	"github.com/itsneel/runloom/auth/internal/testdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,7 +94,8 @@ func TestMemberDatabaseDirectory(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			repo, err := access.Open(ctx, tc.driver, uri, "runloom_local_member_test", t.TempDir())
+			uri, name := testdb.Isolate(t, tc.driver, uri)
+			repo, err := access.Open(ctx, tc.driver, uri, name, t.TempDir())
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, repo.Close(context.Background())) })
 			exerciseMember(t, &access.Directory{Repo: repo})
