@@ -103,8 +103,10 @@ try {
  await next.click();await runs.getByText('Run history is temporarily unavailable.').waitFor();assert.deepEqual(await pageRows(1),firstFailed);
  await pageStatus.filter({hasText:'Couldn’t load this page. Select Next runs or Previous runs to try again.'}).waitFor();
  assert(!(await next.isDisabled()));await next.click();assert.deepEqual(await pageRows(2),olderFailed);
+ // A refreshed page whose runs all left the filter (here: page 2's failed run changed status) returns to the last page with runs.
+ runsHook=()=>{runsHook=null;return {json:[]};};
+ await runs.getByRole('button',{name:'Refresh runs',exact:true}).click();assert.deepEqual(await pageRows(1),firstFailed);
  // Changing a filter while a page is still loading shows the new page 1, not the late response.
- await runs.getByRole('button',{name:'Previous runs',exact:true}).click();await pageRows(1);
  let release;const held=new Promise(arrived=>{runsHook=()=>{runsHook=null;arrived();return new Promise(resolve=>release=resolve);};});
  await next.click();await held;
  await pageStatus.filter({hasText:'Loading runs…'}).waitFor();

@@ -219,6 +219,8 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
         counts ? this.api.get<RunCounts>(this.teamId, `run-counts?${filters}`) : this.counts,
       ]);
       if (generation !== this.generation || request !== this.requestGeneration) return;
+      // Its runs left the filter since it was paged (a status changed, say): show the last page with runs.
+      if (page > 0 && !result.body.length && !result.next) return await this.load(page - 1, counts);
       this.runs = result.body;
       this.page = page;
       this.nextCursor = result.next;
