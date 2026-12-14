@@ -12,9 +12,12 @@ let token='admin';const errors=[];page.on('pageerror',e=>errors.push(e.message))
 const call=(path,body,team=fixture.team,credential=token)=>fetch(backend+'/api/v1/studio/'+path,{method:body===undefined?'GET':'POST',headers:{authorization:'Bearer '+credential,'X-Runloom-Team':team,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
 // Set runsHook to delay or fail the next request for a later page (it carries a cursor); it can return a response to send instead.
 let runsHook=null;
+// Set apiHook to {match(url,request),reply()} to watch, delay or replace the next matching request; reply can return a response to send instead.
+let apiHook=null;
 await page.route('**/api/**',async route=>{
  const url=new URL(route.request().url());
  if(runsHook&&url.pathname.endsWith('/runs')&&url.searchParams.has('cursor')){const replacement=await runsHook();if(replacement)return route.fulfill(replacement);}
+ if(apiHook?.match(url,route.request())){const {reply}=apiHook;apiHook=null;const replacement=await reply(url);if(replacement)return route.fulfill(replacement);}
  if(url.pathname.endsWith('/auth/config'))return route.fulfill({status:503,json:{}});
  if(url.pathname.endsWith('/health'))return route.fulfill({json:{temporal:true,database:true}});
  const response=await route.fetch({url:backend+url.pathname+url.search,headers:{...route.request().headers(),authorization:'Bearer '+token}});
@@ -113,6 +116,19 @@ try {
  assert(await runs.getByRole('button',{name:'Refresh runs',exact:true}).isDisabled(),'Refresh keeps its label while a page loads');
  await status.selectOption('');release();assert.equal((await pageRows(1)).length,10);
  await runs.locator('.pagination span').filter({hasText:'Page 1 of 4'}).waitFor();
+ // Totals load apart from the rows: slow totals don't hold the rows back, and totals for older filters are dropped.
+ const shown=(n,p)=>page.waitForFunction(([n,p])=>{const c=window.ng.getComponent(document.querySelector('runloom-run-history'));return !c.busy&&c.page===p&&c.runs.length===n;},[n,p]);
+ const failedTotals=url=>url.pathname.endsWith('/run-counts')&&url.searchParams.get('status')==='failed';
+ let releaseCounts;const countsHeld=new Promise(arrived=>{apiHook={match:failedTotals,reply:()=>{arrived();return new Promise(resolve=>releaseCounts=resolve);}};});
+ await status.selectOption('failed');await countsHeld;await shown(10,0);
+ await runs.getByText('— matching runs',{exact:false}).waitFor();assert(!(await next.isDisabled()));
+ await status.selectOption('');await runs.locator('.pagination span').filter({hasText:'Page 1 of 4'}).waitFor();
+ releaseCounts({json:{total:99,completed:0,open:0,failed:99,capped:false}});await page.waitForTimeout(500);
+ await runs.getByText('32 matching runs',{exact:false}).waitFor();
+ // Failed totals leave the rows and Next working, without an error.
+ apiHook={match:failedTotals,reply:()=>({status:503,json:{detail:'Totals are unavailable.'}})};
+ await status.selectOption('failed');await shown(10,0);await runs.getByText('— matching runs',{exact:false}).waitFor();
+ await next.click();await shown(1,1);assert.equal(await component('runloom-run-history','c.error'),'');
  await runs.getByRole('button',{name:'Clear filters',exact:true}).click();await pageRows(1);
  await runs.getByRole('button',{name:'Sort by duration'}).click();await runs.locator('th[aria-sort="descending"]').filter({hasText:'Duration'}).waitFor();
  await runs.getByRole('button',{name:/^Open run /}).first().click();
@@ -123,6 +139,17 @@ try {
  await shell(`c.selectTeam('${fixture.other_team}')`);
  await runs.getByText('No workflow runs yet. Test a workflow from the builder to get started.',{exact:true}).waitFor();
  assert.equal(await runs.getByRole('dialog',{name:'Run details'}).count(),0);
+ await shell(`c.selectTeam('${fixture.team}')`);
+ // A team switch drops the old team's page, cursors and totals: after a failed first load, Refresh asks for the new team's page 1 without a cursor.
+ await pageRows(1);await next.click();await pageRows(2);
+ const otherRuns=(url,request)=>url.pathname.endsWith('/runs')&&request.headers()['x-runloom-team']===fixture.other_team;
+ apiHook={match:otherRuns,reply:()=>({status:503,json:{detail:'Run history is temporarily unavailable.'}})};
+ await shell(`c.selectTeam('${fixture.other_team}')`);await runs.getByText('Run history is temporarily unavailable.').waitFor();
+ assert.equal(await component('runloom-run-history','c.page'),0);assert.notEqual(await component('runloom-run-history','c.counts?.total'),32);
+ let refreshed;apiHook={match:otherRuns,reply:url=>{refreshed=url;}};
+ await runs.getByRole('button',{name:'Refresh runs',exact:true}).click();
+ await runs.getByText('No workflow runs yet. Test a workflow from the builder to get started.',{exact:true}).waitFor();
+ assert(refreshed&&!refreshed.searchParams.has('cursor'),'Refresh after a failed team switch starts without the old cursor');
  await shell(`c.selectTeam('${fixture.team}')`);
  await page.getByRole('button',{name:'Prompt library',exact:true}).click();
  await library.getByRole('button',{name:'Open prompt Concurrent update',exact:true}).click();

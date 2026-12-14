@@ -33,6 +33,7 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
   private generation = 0;
   private detailGeneration = 0;
   private requestGeneration = 0;
+  private countsGeneration = 0;
   private detailTimer?: ReturnType<typeof setTimeout>;
   private searchTimer?: ReturnType<typeof setTimeout>;
   // Cursor of each page visited, newest first ('' is page 1), so Previous re-reads the same page.
@@ -139,13 +140,19 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
   searchChanged(): void {
     clearTimeout(this.searchTimer);
     this.requestGeneration++;
+    this.resetPages();
+    this.busy = true;
+    this.searchTimer = setTimeout(() => void this.load(), 300);
+  }
+  // Drops the rows, totals and cursors of the previous filters or team, so none of them reaches the next request.
+  private resetPages(): void {
+    this.countsGeneration++;
     this.runs = [];
     this.counts = null;
     this.page = 0;
     this.cursors = [''];
     this.nextCursor = '';
-    this.busy = true;
-    this.searchTimer = setTimeout(() => void this.load(), 300);
+    this.pageLoad = '';
   }
   filterTag(key: string, value: string): void {
     this.tagKey = key;
@@ -155,7 +162,7 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
   ngOnChanges(): void {
     this.close();
     this.generation++;
-    this.runs = [];
+    this.resetPages();
     this.definitions = [];
     this.busy = false;
     this.error = '';
@@ -214,18 +221,16 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
       const query = new URLSearchParams(filters);
       query.set('limit', String(this.pageSize));
       if (this.cursors[page]) query.set('cursor', this.cursors[page]);
-      const [result, totals] = await Promise.all([
-        this.api.page<RunRecord[]>(this.teamId, `runs?${query}`),
-        counts ? this.api.get<RunCounts>(this.teamId, `run-counts?${filters}`) : this.counts,
-      ]);
+      // Totals load on their own: the rows show as soon as they arrive, and still work if the totals fail.
+      if (counts) void this.loadCounts(filters);
+      const result = await this.api.page<RunRecord[]>(this.teamId, `runs?${query}`);
       if (generation !== this.generation || request !== this.requestGeneration) return;
       // Its runs left the filter since it was paged (a status changed, say): show the last page with runs.
-      if (page > 0 && !result.body.length && !result.next) return await this.load(page - 1, counts);
+      if (page > 0 && !result.body.length && !result.next) return await this.load(page - 1, false);
       this.runs = result.body;
       this.page = page;
       this.nextCursor = result.next;
       this.cursors = [...this.cursors.slice(0, page + 1), ...(result.next ? [result.next] : [])];
-      this.counts = totals;
       this.refreshed = new Date().toISOString();
       this.pageLoad = '';
       if (this.selectedId && page === 0) await this.open(this.selectedId);
@@ -238,6 +243,18 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
       if (generation === this.generation && request === this.requestGeneration) this.busy = false;
       this.cd.markForCheck();
     }
+  }
+  // Keeps the last totals (or none) on failure: the rows and paging don't depend on them.
+  private async loadCounts(filters: URLSearchParams): Promise<void> {
+    const generation = this.generation;
+    const request = ++this.countsGeneration;
+    try {
+      const counts = await this.api.get<RunCounts>(this.teamId, `run-counts?${filters}`);
+      if (generation === this.generation && request === this.countsGeneration) this.counts = counts;
+    } catch {
+      // The header shows the previous totals, or a dash before any load.
+    }
+    this.cd.markForCheck();
   }
   async open(id: string): Promise<void> {
     clearTimeout(this.detailTimer);
