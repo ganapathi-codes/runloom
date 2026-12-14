@@ -1,8 +1,11 @@
 package store
 
 import (
-	"github.com/itsneel/runloom/workflows/internal/model"
+	"encoding/json"
+	"fmt"
 	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/definition"
+	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/stretchr/testify/require"
 	"testing"
 )
@@ -78,4 +81,47 @@ func TestInvalidDraftPersistence(t *testing.T) {
 	b, err := New(t.TempDir())
 	require.NoError(t, err)
 	exerciseInvalidDrafts(t, b)
+}
+
+// A saved and reloaded draft must publish with the same result that validation gives before the save.
+func exerciseSecretHeaderListDrafts(t *testing.T, b Backend) {
+	t.Helper()
+	const fixedOnly = "allowed_secrets is only valid with dynamic secret_headers expressions"
+	cases := []struct{ name, secret, list, wantErr string }{
+		{"fixed secret without list", "alpha", "", ""},
+		{"fixed secret with empty list", "alpha", `,"allowed_secrets":[]`, fixedOnly},
+		{"fixed secret with list", "alpha", `,"allowed_secrets":["alpha"]`, fixedOnly},
+		{"dynamic secret with empty list", "${input.choice}", `,"allowed_secrets":[]`, "dynamic secret_headers reference requires allowed_secrets"},
+		{"dynamic secret with list", "${input.choice}", `,"allowed_secrets":["alpha","beta"]`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "secret-list-" + uuid.NewString()[:8]
+			raw := fmt.Sprintf(`{"schema_version":"1.0","id":%q,"name":"Test","steps":[{"id":"call","type":"http","http":{"url":"https://example.test","method":"GET","secret_headers":{"Authorization":{"secret":%q%s}}}}]}`, id, tc.secret, tc.list)
+			var v, want model.Definition
+			require.NoError(t, json.Unmarshal([]byte(raw), &v))
+			require.NoError(t, json.Unmarshal([]byte(raw), &want))
+			_, validationErr := definition.Normalize(v)
+			_, err := b.SaveDraft(v)
+			require.NoError(t, err, "an unfinished draft can always be saved")
+			zero := 0
+			saved, err := b.Get(id, &zero)
+			require.NoError(t, err)
+			require.Equal(t, want.Steps[0].HTTP.SecretHeaders, saved.Steps[0].HTTP.SecretHeaders, "reload keeps the list as written")
+			_, err = b.Publish(id)
+			if tc.wantErr == "" {
+				require.NoError(t, validationErr)
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, validationErr, tc.wantErr)
+			require.ErrorContains(t, err, tc.wantErr, "publication must give the validation result")
+		})
+	}
+}
+
+func TestSecretHeaderListSurvivesDraftReload(t *testing.T) {
+	b, err := New(t.TempDir())
+	require.NoError(t, err)
+	exerciseSecretHeaderListDrafts(t, b)
 }

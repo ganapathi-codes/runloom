@@ -35,6 +35,17 @@ interface WorkflowEditorContext extends BuilderFeedback {
   ): Promise<boolean>;
 }
 
+// Same rule as the server's fixed secret names (definition idPattern).
+const FIXED_SECRET_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+
+// HTTP header names match in any letter case, so reuse an existing "authorization" key.
+function authorizationHeaderKey(
+  headers: Record<string, unknown>,
+  fallback = 'Authorization',
+): string {
+  return Object.keys(headers).find((name) => name.toLowerCase() === 'authorization') ?? fallback;
+}
+
 // Owns canvas selection and unfinished node fields, never a second workflow copy.
 export class WorkflowEditor {
   constructor(private readonly context: WorkflowEditorContext) {}
@@ -88,6 +99,12 @@ export class WorkflowEditor {
   readonly emailRecipientDrafts = new WeakMap<
     WorkflowStep,
     Partial<Record<'to' | 'cc' | 'bcc', string>>
+  >();
+  // The Authorization header seen during one edit of the Authorization secret field: whether it
+  // existed, its prefix (possibly none) and its allowed_secrets.
+  private readonly apiSecretEdits = new WeakMap<
+    WorkflowStep,
+    { existed: boolean; key?: string; prefix?: string; allowed_secrets?: string[] }
   >();
   selectedIndex = -1;
   inspectorOpen = false;
@@ -491,6 +508,7 @@ export class WorkflowEditor {
         throw new Error('API configuration needs a URL and method.');
       step.http = value;
       this.stepDataDrafts.delete(step);
+      this.apiSecretEdits.delete(step);
       this.context.markChanged();
     } catch {
       this.stepDataDrafts.set(step, raw);
@@ -513,12 +531,64 @@ export class WorkflowEditor {
   }
 
   setAPISecret(name: string): void {
-    const h = this.selectedStep?.http;
-    if (!h) return;
+    const step = this.selectedStep;
+    const h = step?.http;
+    if (!this.context.canEditWorkflow || !step || !h) return;
+    if (this.stepDataDrafts.has(step)) {
+      // Keep the unfinished request JSON (and the save block) until the user fixes it.
+      this.context.notify(
+        'Fix the request configuration JSON before changing the Authorization secret.',
+        true,
+      );
+      return;
+    }
     h.secret_headers ??= {};
-    if (name) h.secret_headers['Authorization'] = { secret: name, prefix: 'Bearer ' };
-    else delete h.secret_headers['Authorization'];
+    // A blank or partial value in the middle of an edit must not lose the list for the next expression.
+    const kept = this.apiSecretEdits.get(step) ?? { existed: false };
+    // A blank value deletes the header, so the edit also keeps the key's letter case.
+    const key = authorizationHeaderKey(h.secret_headers, kept.key);
+    const existing = h.secret_headers[key];
+    if (existing) {
+      kept.existed = true;
+      kept.key = key;
+      kept.prefix = existing.prefix;
+      if (existing.allowed_secrets?.length) kept.allowed_secrets = existing.allowed_secrets;
+    }
+    this.apiSecretEdits.set(step, kept);
+    if (name) {
+      const next: { secret: string; prefix?: string; allowed_secrets?: string[] } = { secret: name };
+      // An existing header keeps its prefix, including none. Only a new header defaults to Bearer.
+      const prefix = kept.existed ? kept.prefix : 'Bearer ';
+      if (prefix !== undefined) next.prefix = prefix;
+      // Only a complete fixed secret name drops the list. A partial or mistyped expression keeps it.
+      if (!FIXED_SECRET_NAME.test(name) && kept.allowed_secrets?.length) {
+        next.allowed_secrets = kept.allowed_secrets;
+      }
+      h.secret_headers[key] = next;
+    } else delete h.secret_headers[key];
     this.context.markChanged();
+  }
+
+  apiSecretName(step: WorkflowStep): string {
+    const headers = step.http?.secret_headers;
+    return (headers && headers[authorizationHeaderKey(headers)]?.secret) || '';
+  }
+
+  // The hint under the Authorization secret field. It shows the value sent: the header's prefix,
+  // the prefix kept while the field is cleared during an edit, or Bearer for a new header.
+  // The template shows it as text, so <secret> is not markup.
+  apiSecretHint(step: WorkflowStep): string {
+    const headers = step.http?.secret_headers;
+    const header = headers && headers[authorizationHeaderKey(headers)];
+    const kept = this.apiSecretEdits.get(step);
+    const prefix = (header ? header.prefix : kept?.existed ? kept.prefix : 'Bearer ') ?? '';
+    return `Sent as Authorization: ${prefix}<secret>. Create the team secret under Management, then enter its name here.`;
+  }
+
+  // Leaving the Authorization secret field commits the edit. Switching to another window (to copy a name) does not.
+  endAPISecretEdit(step: WorkflowStep): void {
+    if (typeof document !== 'undefined' && !document.hasFocus()) return;
+    this.apiSecretEdits.delete(step);
   }
 
   setEmailRecipients(field: 'to' | 'cc' | 'bcc', value: string): void {

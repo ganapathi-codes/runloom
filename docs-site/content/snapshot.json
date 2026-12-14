@@ -9,7 +9,7 @@
   },
   "docs/json-contract.md": {
     "destination": "content/imported/json-contract.md",
-    "sha256": "a2ba14a32b47e646908fe5047fc6556f19bbecb635beddd50221defd77530d30"
+    "sha256": "8a2c8227477daccc82c209096646e3c9f5744f043c4a9675e1e6637d7efa58ad"
   },
   "docs/versioning.md": {
     "destination": "content/imported/versioning.md",
@@ -33,7 +33,7 @@
   },
   "docs/api-nodes-and-secrets.md": {
     "destination": "content/imported/api-nodes-and-secrets.md",
-    "sha256": "9a52c5f0feffbbc0c3d35649894a685470a28fd696627061f79e714104a7a72d"
+    "sha256": "a38d8db29f54ba2a4687069e1312cadd43c5cb485dfeedcdd08fb7f5a3a811b6"
   },
   "docs/email-node.md": {
     "destination": "content/imported/email-node.md",
@@ -69,7 +69,7 @@
   },
   "docs/studio-api.md": {
     "destination": "content/imported/studio-api.md",
-    "sha256": "399aebcc56329ed366bb673250847cc54a37228a223fd313ec0b2fed90610fab"
+    "sha256": "393d568157ac1b8da63b15825cf79e9f6a72d81e68f5bcd86fe2266a021d63f7"
   },
   "docs/workflow-api.md": {
     "destination": "content/imported/workflow-api.md",
@@ -153,7 +153,7 @@
   },
   "server/assistant/internal/chat/guardrails.txt": {
     "destination": "content/sources/server/assistant/internal/chat/guardrails.txt",
-    "sha256": "563416e9673068be5244be6b254cf004839704c3bf493a042a12e38da94d3a9b"
+    "sha256": "81a86c89fd77f3e1957218aae18e1e0676a064af8d9a5c3e45d49c0813249686"
   },
   "server/assistant/api/openapi.yaml": {
     "destination": "content/sources/server/assistant/api/openapi.yaml",
@@ -161,7 +161,7 @@
   },
   "spec/workflow.schema.json": {
     "destination": "content/contracts/workflow.schema.json",
-    "sha256": "a084b93072f01fa90732ea697dcef3f6c5727f2c505e2d4c9129078042a57679"
+    "sha256": "feb01c19a9748735fd7efdbdf41cb1263bf6d1951eba832032340da4256bbbe5"
   },
   "examples/database-query.json": {
     "destination": "content/sources/examples/database-query.json",
@@ -201,7 +201,7 @@
   },
   "server/workflows/internal/api/studio.openapi.json": {
     "destination": "content/contracts/studio.json",
-    "sha256": "58011736650528ee081b6bcdac084f5428fa5f19f9b6c2a605b106b1d59a0d5d"
+    "sha256": "569f282497946157933e96e1f7c8ffb670c32ca37c6e1f27248d1e08845ac965"
   },
   "server/workflows/internal/api/consumer.openapi.json": {
     "destination": "content/contracts/consumer.json",

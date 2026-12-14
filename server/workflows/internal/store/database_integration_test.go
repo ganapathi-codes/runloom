@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -14,6 +14,7 @@ import (
 func exerciseDatabaseStore(t *testing.T, values Backend) {
 	t.Helper()
 	exerciseInvalidDrafts(t, values)
+	exerciseSecretHeaderListDrafts(t, values)
 	exerciseProjects(t, values)
 	exerciseEditLocks(t, values)
 	suffix := uuid.NewString()[:12]

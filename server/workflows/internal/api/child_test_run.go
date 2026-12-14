@@ -19,7 +19,7 @@ func (s *Server) testWorkflow(w http.ResponseWriter, r *http.Request) {
 		Version    int               `json:"version"`
 		Input      map[string]any    `json:"input"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
+	if err := decodeStrictJSON(w, r, &body); err != nil {
 		writeError(w, 422, err)
 		return
 	}

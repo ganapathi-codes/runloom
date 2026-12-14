@@ -22,7 +22,8 @@ import (
 )
 
 // Compare the stored JSON contract, including authoring metadata. The server
-// assigns the version and JSON omitempty makes empty and absent fields equivalent.
+// assigns the version and JSON omitempty makes most empty and absent fields
+// equivalent (omitzero fields such as allowed_secrets keep an explicit empty list).
 func samePublication(candidate, previous model.Definition) bool {
 	candidate.Version = previous.Version
 	left, err := json.Marshal(candidate)

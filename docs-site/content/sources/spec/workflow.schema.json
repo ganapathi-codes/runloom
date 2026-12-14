@@ -1912,7 +1912,15 @@
                 ],
                 "properties": {
                   "secret": {
-                    "$ref": "#/$defs/identifier"
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/identifier"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                      }
+                    ]
                   },
                   "prefix": {
                     "enum": [
@@ -1920,8 +1928,43 @@
                       "Bearer ",
                       "Basic "
                     ]
+                  },
+                  "allowed_secrets": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/identifier"
+                    },
+                    "description": "Closed allowlist of team secret names required when secret uses a workflow expression."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "properties": {
+                      "secret": {
+                        "$ref": "#/$defs/identifier"
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "allowed_secrets"
+                      ]
+                    }
+                  },
+                  {
+                    "properties": {
+                      "secret": {
+                        "type": "string",
+                        "pattern": "^\\$\\{[a-zA-Z0-9_.-]+\\}$"
+                      }
+                    },
+                    "required": [
+                      "allowed_secrets"
+                    ]
+                  }
+                ]
               }
             },
             "body": {},

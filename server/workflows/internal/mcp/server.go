@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	runloomauth "github.com/itsneel/runloom/sdk/go-auth"
+	"github.com/itsneel/runloom/workflows/internal/strictjson"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -71,6 +72,10 @@ func New(verify Verify, execute Execute) http.Handler {
 				var a Arguments
 				var fields map[string]json.RawMessage
 				if len(req.Params.Arguments) > 0 && string(req.Params.Arguments) != "null" {
+					// A repeated argument (two "definition" values) would keep only the last.
+					if err := strictjson.CheckAs[Arguments](req.Params.Arguments); err != nil {
+						return failure("Invalid tool arguments: " + err.Error()), nil
+					}
 					if json.Unmarshal(req.Params.Arguments, &fields) != nil || fields == nil || json.Unmarshal(req.Params.Arguments, &a) != nil {
 						return failure("Invalid tool arguments"), nil
 					}

@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/google/uuid"
 	"github.com/itsneel/runloom/workflows/internal/authoring"
 	"github.com/itsneel/runloom/workflows/internal/definition"
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/itsneel/runloom/workflows/internal/store"
-	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/strictjson"
 )
 
 func (s *Server) currentAuthoring(r *http.Request) (model.Definition, authoring.Context, error) {
@@ -71,9 +72,11 @@ func (s *Server) applyAuthoring(w http.ResponseWriter, r *http.Request) {
 		Approved           bool               `json:"approved"`
 		Proposal           authoring.Proposal `json:"proposal"`
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 131072))
-	d.DisallowUnknownFields()
-	if d.Decode(&body) != nil || d.Decode(new(any)) != io.EOF || !body.Approved || len(body.Revision) != 64 {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 131072))
+	if err == nil {
+		err = strictjson.Decode(data, &body)
+	}
+	if err != nil || !body.Approved || len(body.Revision) != 64 {
 		writeJSON(w, 400, map[string]string{"detail": "A reviewed proposal, revision and explicit approval are required."})
 		return
 	}

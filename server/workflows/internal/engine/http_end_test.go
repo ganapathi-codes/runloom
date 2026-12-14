@@ -42,3 +42,45 @@ func TestEndWithoutExplicitOutput(t *testing.T) {
 	env.ExecuteWorkflow(RunloomWorkflow, model.RunInput{Definition: model.Definition{Steps: []model.Step{{ID: "end", Type: "end"}}, Output: "${input.missing}"}})
 	require.NoError(t, env.GetWorkflowError())
 }
+
+func TestHTTPDynamicSecretHeaderAllowlistEnforcedBeforeActivity(t *testing.T) {
+	d, err := definition.Normalize(model.Definition{
+		SchemaVersion: "1.0", ID: "dyn-secret", Name: "DynamicSecret",
+		Steps: []model.Step{{
+			ID: "call", Type: "http",
+			HTTP: &model.HTTPRequest{
+				URL: "https://api.example.com/jobs", Method: "POST",
+				SecretHeaders: map[string]model.SecretHeader{
+					"Authorization": {Secret: "${input.secret_name}", Prefix: "Bearer ", AllowedSecrets: []string{"billing-api-key", "orders-api-key"}},
+				},
+			},
+		}},
+		Output: "${steps.call.output.body}",
+	})
+	require.NoError(t, err)
+
+	suite := testsuite.WorkflowTestSuite{}
+	env := suite.NewTestWorkflowEnvironment()
+	calls := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, input model.HTTPActivityInput) (map[string]any, error) {
+		calls++
+		require.Equal(t, "orders-api-key", input.Request.SecretHeaders["Authorization"].Secret)
+		return map[string]any{"status_code": 200, "body": map[string]any{"ok": true}}, nil
+	}, activity.RegisterOptions{Name: "runloom.internal.http"})
+	env.ExecuteWorkflow(RunloomWorkflow, model.RunInput{TeamID: "team-a", Definition: d, Input: map[string]any{"secret_name": "orders-api-key"}})
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, 1, calls)
+	// Definition template map must stay untouched across executions.
+	require.Equal(t, "${input.secret_name}", d.Steps[0].HTTP.SecretHeaders["Authorization"].Secret)
+
+	// Disallowed secret must fail before calling the activity (no vault existence oracle).
+	denied := suite.NewTestWorkflowEnvironment()
+	deniedCalls := 0
+	denied.RegisterActivityWithOptions(func(_ context.Context, _ model.HTTPActivityInput) (map[string]any, error) {
+		deniedCalls++
+		return map[string]any{"status_code": 200}, nil
+	}, activity.RegisterOptions{Name: "runloom.internal.http"})
+	denied.ExecuteWorkflow(RunloomWorkflow, model.RunInput{TeamID: "team-a", Definition: d, Input: map[string]any{"secret_name": "other-team-secret"}})
+	require.ErrorContains(t, denied.GetWorkflowError(), "SecretNotAllowed")
+	require.Equal(t, 0, deniedCalls)
+}

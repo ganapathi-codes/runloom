@@ -16,6 +16,7 @@ import (
 	"github.com/itsneel/runloom/workflows/internal/definition"
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/itsneel/runloom/workflows/internal/store"
+	"github.com/itsneel/runloom/workflows/internal/strictjson"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 )
@@ -933,8 +934,23 @@ func (s *Server) audit(value store.AuditEvent) {
 
 func decodeDefinition(w http.ResponseWriter, r *http.Request) (model.Definition, error) {
 	var value model.Definition
-	err := decodeJSON(w, r, &value)
+	err := decodeStrictJSON(w, r, &value)
 	return value, err
+}
+
+// decodeStrictJSON reads a body that carries a workflow definition as the schema
+// reads it: property names are exact and no object repeats a key, at every level.
+// Otherwise a key such as SECRET_HEADERS or a second allowed_secrets could change
+// what is saved or run.
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, definition.MaxDefinitionBytes))
+	if err == nil {
+		err = strictjson.Decode(data, target)
+	}
+	if err != nil && !errors.Is(err, strictjson.ErrTrailingData) {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	return err
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {

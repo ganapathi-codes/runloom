@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/itsneel/runloom/workflows/internal/access"
 	"github.com/itsneel/runloom/workflows/internal/mcp"
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/itsneel/runloom/workflows/internal/store"
-	"github.com/google/uuid"
+	"github.com/itsneel/runloom/workflows/internal/strictjson"
 )
 
 func (c mcpCall) workflow() (any, error) {
@@ -167,6 +169,11 @@ func (c mcpCall) reviewed(id string, fn func(string, model.Definition) (any, err
 	return fn(token, d.Definition)
 }
 func (c mcpCall) save(id, project string, create bool) (any, error) {
+	// The map below keeps the last of two repeated top-level keys, and the API sees
+	// only the re-encoded map, so check the definition as sent.
+	if err := strictjson.CheckAs[model.Definition](c.a.Definition); err != nil {
+		return nil, fmt.Errorf("invalid definition: %w", err)
+	}
 	var d map[string]json.RawMessage
 	if json.Unmarshal(c.a.Definition, &d) != nil || d == nil {
 		return nil, errors.New("definition must be a workflow object")
@@ -194,7 +201,11 @@ func (c mcpCall) save(id, project string, create bool) (any, error) {
 }
 func (c mcpCall) transfer() (any, error) {
 	var b transferRequest
-	if json.Unmarshal(c.a.Transfer, &b) != nil || !slices.Contains([]string{"duplicate", "import"}, b.Mode) || !slices.Contains([]string{"upgrade", "create"}, b.DestinationAction) {
+	// The API sees only the re-encoded request, so read it as strictly as the API does.
+	if err := strictjson.Decode(c.a.Transfer, &b); err != nil {
+		return nil, fmt.Errorf("invalid transfer: %w", err)
+	}
+	if !slices.Contains([]string{"duplicate", "import"}, b.Mode) || !slices.Contains([]string{"upgrade", "create"}, b.DestinationAction) {
 		return nil, errors.New("provide mode and explicit destination_action")
 	}
 	if b.Team != "" && b.Team != c.id.Team {

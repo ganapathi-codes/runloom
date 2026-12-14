@@ -1,12 +1,13 @@
 package mcp
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/itsneel/runloom/workflows/internal/model"
+	"github.com/itsneel/runloom/workflows/internal/strictjson"
 )
 
 // EditNode operates on an in-memory draft. The adapter sends the complete result
@@ -14,9 +15,10 @@ import (
 func EditNode(d *model.Definition, action, anchor string, raw json.RawMessage) error {
 	var node model.Step
 	if action != "remove_node" {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&node) != nil || node.ID == "" || node.Type == "" {
+		if err := strictjson.Decode(raw, &node); err != nil {
+			return fmt.Errorf("invalid node: %w", err)
+		}
+		if node.ID == "" || node.Type == "" {
 			return errors.New("provide a complete node with id and type")
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/itsneel/runloom/workflows/internal/definition"
 	"github.com/itsneel/runloom/workflows/internal/model"
 	"github.com/itsneel/runloom/workflows/internal/store"
+	"github.com/itsneel/runloom/workflows/internal/strictjson"
 )
 
 const releaseFormat = "runloom.workflow-release/v1"
@@ -61,17 +62,12 @@ func allRefs(d model.Definition, visit func(string, string)) {
 			visit("optional variable", path)
 		}
 	}
+	for _, secret := range definition.SecretNames(d) {
+		visit("secret", secret)
+	}
 	var walk func([]model.Step)
 	walk = func(steps []model.Step) {
 		for _, step := range steps {
-			if step.HTTP != nil {
-				for _, h := range step.HTTP.SecretHeaders {
-					visit("secret", h.Secret)
-				}
-			}
-			if step.Integration != nil && step.Integration.Secret != "" {
-				visit("secret", step.Integration.Secret)
-			}
 			if step.Integration != nil && step.Integration.ConnectionID != "" {
 				visit("slack connection", step.Integration.ConnectionID)
 			}
@@ -252,11 +248,12 @@ func (g *Gateway) transfer(w http.ResponseWriter, r *http.Request) {
 	sourceTeam := r.Header.Get("X-Runloom-Team")
 	_, role := access.TeamRole(state, sourceTeam, principal(r).ID)
 	var b transferRequest
-	r.Body = http.MaxBytesReader(w, r.Body, 4*definition.MaxDefinitionBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&b); err != nil || dec.Decode(&struct{}{}) != io.EOF {
-		writeError(w, 400, fmt.Errorf("invalid workflow transfer request"))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4*definition.MaxDefinitionBytes))
+	if err == nil {
+		err = strictjson.Decode(data, &b)
+	}
+	if err != nil {
+		writeError(w, 400, fmt.Errorf("invalid workflow transfer request: %w", err))
 		return
 	}
 	apply := r.URL.Path == "/api/v1/studio/transfers/apply"

@@ -22,7 +22,7 @@ Studio users sign in interactively through Keycloak. Runloom does not provide a 
 | Header | When used | Meaning |
 | --- | --- | --- |
 | `Authorization: Bearer <access-token>` | Protected endpoints | Verified human token for Studio; service-account tokens are rejected |
-| `Content-Type: application/json` | JSON request bodies | Submit one JSON value; typed request bodies reject unknown fields |
+| `Content-Type: application/json` | JSON request bodies | Submit one JSON value; typed request bodies reject unknown fields. Bodies that carry a workflow definition (draft save, validate and test run, import, assistant proposals, and the MCP draft, node and transfer tools) also reject repeated property names and names that differ only in letter case |
 | `X-Runloom-Team: <team-id>` | Studio workflow/project/run operations | Select a team the human belongs to; not needed for `/me` or management routes that name their team in the URL |
 | `X-Runloom-Edit-Token: <session-uuid>` | Studio edit leases and protected workflow writes | Identifies the editor session; never bypasses role checks |
 | `X-Runloom-Project: <project-id>` | Studio draft save | Chooses the authoring folder; omission preserves membership or uses General for a new workflow |

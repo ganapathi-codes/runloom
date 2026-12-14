@@ -758,6 +758,7 @@
                       ><select
                         aria-label="API method"
                         [(ngModel)]="step.http!.method"
+                        [disabled]="editor.stepDataDrafts.has(step)"
                         (ngModelChange)="markChanged()"
                       >
                         <option
@@ -782,18 +783,25 @@
                       ><input
                         aria-label="API URL"
                         [(ngModel)]="step.http!.url"
+                        [disabled]="editor.stepDataDrafts.has(step)"
                         (ngModelChange)="markChanged()"
                     /></label>
                     <label class="field"
-                      ><span>Bearer secret name (optional)</span
+                      ><span>Authorization secret name (optional)</span
                       ><input
                         aria-label="API secret name"
-                        [ngModel]="step.http!.secret_headers?.['Authorization']?.secret || ''"
+                        [ngModel]="editor.apiSecretName(step)"
+                        [disabled]="editor.stepDataDrafts.has(step)"
                         (ngModelChange)="editor.setAPISecret($event)"
+                        (blur)="editor.endAPISecretEdit(step)"
                         placeholder="billing-api-key"
                     /></label>
                     <p class="empty-copy">
-                      Create the team secret under Management, then enter its name here.
+                      {{
+                        editor.stepDataDrafts.has(step)
+                          ? 'Fix the request configuration JSON below to edit the method, URL or secret.'
+                          : editor.apiSecretHint(step)
+                      }}
                     </p>
                     <label class="field"
                       ><span>Request configuration (JSON)</span
