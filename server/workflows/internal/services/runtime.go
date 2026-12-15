@@ -126,6 +126,27 @@ func NewRuntime(ctx context.Context, role string) (out *Runtime, err error) {
 		gateway.ConsumerStore = ledger
 		go gateway.SweepCallbackUploads()
 		cleanups = append(cleanups, func() { _ = ledger.Close(context.Background()) })
+		recCtx, cancelRec := context.WithCancel(context.Background())
+		recDone := make(chan struct{})
+		go func() {
+			defer close(recDone)
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-recCtx.Done():
+					return
+				case <-ticker.C:
+					sweepCtx, cancel := context.WithTimeout(recCtx, 30*time.Second)
+					gateway.ReconcileActiveAccounts(sweepCtx)
+					cancel()
+				}
+			}
+		}()
+		cleanups = append(cleanups, func() {
+			cancelRec()
+			<-recDone
+		})
 	}
 	audience := config.Value("RUNLOOM_EXECUTION_AUDIENCE")
 	if audience == "" {
