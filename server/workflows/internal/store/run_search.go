@@ -96,7 +96,9 @@ func DecodeRunCursor(value string) (*RunCursor, error) {
 	return &RunCursor{CreatedAt: parts[0], WorkflowID: parts[1]}, nil
 }
 
-func cursorOf(r RunRecord) *RunCursor { return &RunCursor{CreatedAt: r.CreatedAt, WorkflowID: r.WorkflowID} }
+func cursorOf(r RunRecord) *RunCursor {
+	return &RunCursor{CreatedAt: r.CreatedAt, WorkflowID: r.WorkflowID}
+}
 
 func (f RunFilter) Validate() error {
 	if f.Limit < 1 || f.Limit > 200 || f.Offset < 0 || f.Offset > MaxRunOffset || len(f.Search) > 256 || len(f.TagValue) > 256 || len(f.DefinitionID) > 256 {
@@ -178,12 +180,21 @@ func (f RunFilter) matches(r RunRecord) bool {
 	return false
 }
 
+// Older runs stored timed_out. Keep the stored record intact and accept either
+// spelling for both the displayed status and incoming filters.
+func historyStatus(status string) string {
+	if status == "timed_out" {
+		return "timedout"
+	}
+	return status
+}
+
 // RunStatus is the status Run history shows; it matches runStatus in the Studio.
 func RunStatus(r RunRecord) string {
 	if r.TemporalStatus == "running" && r.State != nil && r.State.Status != "" {
-		return r.State.Status
+		return historyStatus(r.State.Status)
 	}
-	return r.TemporalStatus
+	return historyStatus(r.TemporalStatus)
 }
 
 // RunIsTest matches isTest in the Studio.
@@ -201,7 +212,7 @@ func (f RunFilter) days() (time.Time, time.Time) {
 // matchesFields is the exact check of the Run history filters on a decrypted run.
 func (f RunFilter) matchesFields(r RunRecord) bool {
 	if f.DefinitionID != "" && r.DefinitionID != f.DefinitionID ||
-		f.Status != "" && RunStatus(r) != f.Status ||
+		f.Status != "" && RunStatus(r) != historyStatus(f.Status) ||
 		f.RunType != "" && RunIsTest(r) != (f.RunType == "test") {
 		return false
 	}
@@ -242,6 +253,7 @@ func pageRuns(ctx context.Context, f RunFilter, fetch runFetch) (RunPage, error)
 		if err := ctx.Err(); err != nil {
 			return page, err
 		}
+		batch = min(batch, maxRunScan-scanned)
 		rows, err := fetch(after, 0, batch)
 		if err != nil {
 			return page, err
@@ -273,7 +285,7 @@ func (c *RunCounts) add(r RunRecord) {
 		c.Completed++
 	case "running":
 		c.Open++
-	case "failed", "timedout":
+	case "failed", "timedout", "timed_out":
 		c.Failed++
 	}
 }
@@ -294,7 +306,8 @@ func countRuns(ctx context.Context, f RunFilter, exact func() (RunCounts, error)
 		if err := ctx.Err(); err != nil {
 			return counts, err
 		}
-		rows, err := checked(after, 0, 500)
+		batch := min(500, maxRunScan-scanned)
+		rows, err := checked(after, 0, batch)
 		if err != nil {
 			return counts, err
 		}
@@ -305,7 +318,7 @@ func countRuns(ctx context.Context, f RunFilter, exact func() (RunCounts, error)
 				counts.add(r)
 			}
 		}
-		if len(rows) < 500 {
+		if len(rows) < batch {
 			return counts, nil
 		}
 	}
@@ -414,7 +427,9 @@ func (f RunFilter) postgresWhere(query runQuery, after *RunCursor, args *[]any) 
 		conditions = append(conditions, "(created_at, workflow_id) < ("+arg(after.CreatedAt)+"::timestamptz, "+arg(after.WorkflowID)+")")
 	}
 	exactStatus, checkStatus := "TRUE", "FALSE"
-	if f.Status != "" {
+	if historyStatus(f.Status) == "timedout" {
+		exactStatus, checkStatus = "temporal_status IN ('timedout', 'timed_out')", "temporal_status = 'running'"
+	} else if f.Status != "" {
 		exactStatus, checkStatus = "temporal_status <> 'running' AND temporal_status = "+arg(f.Status), "temporal_status = 'running'"
 	}
 	noMetadata := "(metadata IS NULL OR jsonb_typeof(metadata) = 'null')"
@@ -488,7 +503,7 @@ func (s *PostgresStore) CountRuns(ctx context.Context, f RunFilter) (RunCounts, 
 		args := []any{}
 		where := f.postgresWhere(runExact, nil, &args)
 		var c RunCounts
-		err := s.db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE temporal_status = 'completed'), count(*) FILTER (WHERE temporal_status = 'running'), count(*) FILTER (WHERE temporal_status IN ('failed', 'timedout')) FROM runloom_runs WHERE `+where, args...).Scan(&c.Total, &c.Completed, &c.Open, &c.Failed)
+		err := s.db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE temporal_status = 'completed'), count(*) FILTER (WHERE temporal_status = 'running'), count(*) FILTER (WHERE temporal_status IN ('failed', 'timedout', 'timed_out')) FROM runloom_runs WHERE `+where, args...).Scan(&c.Total, &c.Completed, &c.Open, &c.Failed)
 		return c, err
 	}, func(after *RunCursor, offset, limit int) ([]RunRecord, error) {
 		return s.runRows(ctx, f, runChecked, after, offset, limit)
@@ -542,7 +557,9 @@ func (f RunFilter) mongoFilter(query runQuery, after *RunCursor) bson.M {
 	}
 	never := bson.M{"_id": bson.M{"$exists": false}}
 	exactStatus, checkStatus := bson.M{}, never
-	if f.Status != "" {
+	if historyStatus(f.Status) == "timedout" {
+		exactStatus, checkStatus = bson.M{"temporal_status": bson.M{"$in": []string{"timedout", "timed_out"}}}, bson.M{"temporal_status": "running"}
+	} else if f.Status != "" {
 		exactStatus, checkStatus = bson.M{"temporal_status": bson.M{"$eq": f.Status, "$ne": "running"}}, bson.M{"temporal_status": "running"}
 	}
 	test := bson.A{bson.M{"metadata.is_test": true}, bson.M{"trigger_type": bson.M{"$in": testTriggers}}}
@@ -615,7 +632,7 @@ func (s *MongoStore) CountRuns(ctx context.Context, f RunFilter) (RunCounts, err
 		}
 		cursor, err := s.runs.Aggregate(ctx, bson.A{
 			bson.M{"$match": f.mongoFilter(runExact, nil)},
-			bson.M{"$group": bson.M{"_id": nil, "total": bson.M{"$sum": 1}, "completed": is("completed"), "open": is("running"), "failed": is("failed", "timedout")}},
+			bson.M{"$group": bson.M{"_id": nil, "total": bson.M{"$sum": 1}, "completed": is("completed"), "open": is("running"), "failed": is("failed", "timedout", "timed_out")}},
 		})
 		if err != nil {
 			return RunCounts{}, err

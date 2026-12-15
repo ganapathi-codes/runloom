@@ -126,6 +126,9 @@ func TestRunHistoryFilters(t *testing.T) {
 			id: fmt.Sprintf("run-%02d", i), definition: []string{"intake", "payoff", "lien"}[i%3], temporal: temporals[i%6],
 			trigger: "manual", created: time.Date(2026, 10, 1+i/20, 9, i/2, 0, 0, time.UTC),
 		}
+		if i == 3 {
+			s.temporal = "timed_out" // Historical spelling beside newer timedout runs.
+		}
 		if s.temporal == "running" {
 			s.sub = subs[(i/6)%4]
 		}
@@ -140,6 +143,9 @@ func TestRunHistoryFilters(t *testing.T) {
 		specs = append(specs, s)
 	}
 	displayed := func(s spec) string {
+		if s.temporal == "timed_out" {
+			return "timedout"
+		}
 		if s.temporal == "running" && s.sub != "" {
 			return s.sub
 		}
@@ -149,11 +155,14 @@ func TestRunHistoryFilters(t *testing.T) {
 		return s.metadata != nil && s.metadata.IsTest || s.trigger == "draft_test" || s.stateTest
 	}
 	filters := []RunFilter{
-		{}, {DefinitionID: "payoff"}, {Status: "paused"}, {Status: "running"}, {Status: "completed"}, {Status: "waiting_signal", DefinitionID: "lien"},
+		{}, {DefinitionID: "payoff"}, {Status: "paused"}, {Status: "running"}, {Status: "completed"}, {Status: "timedout"}, {Status: "timed_out"}, {Status: "waiting_signal", DefinitionID: "lien"},
 		{RunType: "test"}, {RunType: "other"}, {From: "2026-10-02"}, {To: "2026-10-01"}, {From: "2026-10-02", To: "2026-10-02", RunType: "other"},
 		{Status: "failed", RunType: "test"}, {Search: "payoff", Status: "paused"}, {TagKey: "source", TagValue: "manual", RunType: "test"}, {Status: "nothing"},
 	}
 	expected := func(f RunFilter) []spec {
+		if f.Status == "timed_out" {
+			f.Status = "timedout"
+		}
 		out := []spec{}
 		for _, s := range specs {
 			day := s.created.Format(time.DateOnly)
@@ -209,7 +218,15 @@ func TestRunHistoryFilters(t *testing.T) {
 					counts := RunCounts{}
 					for _, s := range expected(f) {
 						want = append(want, s.id)
-						counts.add(RunRecord{TemporalStatus: s.temporal})
+						switch s.temporal {
+						case "completed":
+							counts.Completed++
+						case "running":
+							counts.Open++
+						case "failed", "timedout", "timed_out":
+							counts.Failed++
+						}
+						counts.Total++
 					}
 					got := []string{}
 					f.Limit = 4
@@ -248,4 +265,37 @@ func TestRunHistoryFilters(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// Sparse status matches must not cause the final batch to exceed the scan budget.
+// The cursor must resume at the first unchecked row.
+func TestRunHistoryScanBudget(t *testing.T) {
+	scanned := 0
+	fetch := func(after *RunCursor, offset, limit int) ([]RunRecord, error) {
+		if scanned > 0 {
+			require.NotNil(t, after)
+			require.Equal(t, fmt.Sprint(scanned), after.WorkflowID)
+		}
+		var rows []RunRecord
+		for i := 0; i < limit; i++ {
+			scanned++
+			status := "running"
+			if scanned == maxRunScan+1 {
+				status = "completed"
+			}
+			rows = append(rows, RunRecord{WorkflowID: fmt.Sprint(scanned), TemporalStatus: status})
+		}
+		return rows, nil
+	}
+	f := RunFilter{Limit: 10, Status: "completed"}
+	page, err := pageRuns(t.Context(), f, fetch)
+	require.NoError(t, err)
+	require.Equal(t, maxRunScan, scanned)
+	require.Empty(t, page.Runs)
+	require.NotNil(t, page.Next)
+	f.Cursor = page.Next
+	page, err = pageRuns(t.Context(), f, fetch)
+	require.NoError(t, err)
+	require.Len(t, page.Runs, 1)
+	require.Equal(t, fmt.Sprint(maxRunScan+1), page.Runs[0].WorkflowID)
 }

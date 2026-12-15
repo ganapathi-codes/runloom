@@ -245,15 +245,16 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
       this.cd.markForCheck();
     }
   }
-  // Keeps the last totals (or none) on failure: the rows and paging don't depend on them.
+  // Only a successful count for this refresh can supply totals and a page count.
   private async loadCounts(filters: URLSearchParams): Promise<void> {
     const generation = this.generation;
     const request = ++this.countsGeneration;
+    this.counts = null;
     try {
       const counts = await this.api.get<RunCounts>(this.teamId, `run-counts?${filters}`);
       if (generation === this.generation && request === this.countsGeneration) this.counts = counts;
     } catch {
-      // The header shows the previous totals, or a dash before any load.
+      // Leave the totals unavailable. Rows and cursor navigation still work.
     }
     this.cd.markForCheck();
   }
@@ -376,7 +377,7 @@ export class RunHistoryDashboard implements OnChanges, OnDestroy {
           : (ms / 60000).toFixed(1) + ' min';
   }
   tone(run: RunRecord): string {
-    return ['failed', 'timedout'].includes(run.temporal_status)
+    return ['failed', 'timedout', 'timed_out'].includes(run.temporal_status)
       ? 'danger'
       : run.temporal_status === 'completed'
         ? 'success'

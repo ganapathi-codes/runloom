@@ -31,7 +31,8 @@ export const runStatuses = [
 ];
 export function runStatus(run: RunRecord): string {
   // Closed Temporal status wins over an older builder snapshot.
-  return run.temporal_status === 'running' ? run.state?.status || 'running' : run.temporal_status;
+  const status = run.temporal_status === 'running' ? run.state?.status || 'running' : run.temporal_status;
+  return status === 'timed_out' ? 'timedout' : status;
 }
 export function isTest(run: RunRecord): boolean {
   return (
@@ -45,4 +46,3 @@ export function duration(run: RunRecord): number {
   const value = Date.parse(run.completed_at) - Date.parse(run.created_at);
   return Number.isFinite(value) ? Math.max(0, value) : -1;
 }
-

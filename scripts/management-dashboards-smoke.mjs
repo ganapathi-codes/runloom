@@ -129,6 +129,13 @@ try {
  await status.selectOption('');await runs.locator('.pagination span').filter({hasText:'Page 1 of 4'}).waitFor();
  releaseCounts({json:{total:99,completed:0,open:0,failed:99,capped:false}});await page.waitForTimeout(500);
  await runs.getByText('32 matching runs',{exact:false}).waitFor();
+ // A refresh on the same filters must not keep the old total or page count if counting fails.
+ apiHook={match:url=>url.pathname.endsWith('/run-counts'),reply:()=>({status:503,json:{detail:'Totals are unavailable.'}})};
+ await runs.getByRole('button',{name:'Refresh runs',exact:true}).click();
+ await shown(10,0);
+ await runs.getByText('— matching runs',{exact:false}).waitFor();
+ await runs.getByText('Page 1',{exact:true}).waitFor();
+ assert(!(await next.isDisabled()));
  // Failed totals leave the rows and Next working, without an error.
  apiHook={match:failedTotals,reply:()=>({status:503,json:{detail:'Totals are unavailable.'}})};
  await status.selectOption('failed');await shown(10,0);await runs.getByText('— matching runs',{exact:false}).waitFor();

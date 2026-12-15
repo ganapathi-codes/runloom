@@ -34,6 +34,11 @@ test('closed engine state takes precedence; open pauses stay visible', () => {
   );
   assert.equal(runStatus({ temporal_status: 'running', state: null }), 'running');
 });
+test('historical and current timeouts use the same run history status', () => {
+  for (const temporal_status of ['timed_out', 'timedout']) {
+    assert.equal(runStatus({ temporal_status }), 'timedout');
+  }
+});
 test('test classifications distinguish draft tests, child tests and normal executions', () => {
   for (const trigger_type of ['child_test', 'draft_test']) assert(isTest({ trigger_type }));
   assert(isTest({ trigger_type: 'manual', state: { is_test: true } }));
@@ -55,4 +60,3 @@ test('duration avoids guessing live completion', () => {
     1000,
   );
 });
-
