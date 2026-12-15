@@ -334,6 +334,15 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 	if err != nil {
 		return err
 	}
+	if !found {
+		pruned, err := g.ConsumerStore.IsPruned(r.Context(), a.ClientID, id)
+		if err != nil {
+			return err
+		}
+		if pruned {
+			return cerror(409, "idempotency_key_expired", "Idempotency key has expired after retention pruning.")
+		}
+	}
 	if found && existing.Fingerprint != fingerprint {
 		return cerror(409, "idempotency_conflict", "This key was already used for a different request.")
 	}
@@ -409,6 +418,11 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 			writeJSON(w, 202, map[string]any{"id": id, "definition_id": body.DefinitionID, "version": version, "status": existing.Status})
 			return nil
 		}
+		if pruned, pErr := g.ConsumerStore.IsPruned(r.Context(), a.ClientID, id); pErr != nil {
+			return pErr
+		} else if pruned {
+			return cerror(409, "idempotency_key_expired", "Idempotency key has expired after retention pruning.")
+		}
 		return cerror(409, "workflow_retired", "The workflow or a pinned child is retired.")
 	}
 	if err != nil {
@@ -454,6 +468,8 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 		if run.Fingerprint != fingerprint {
 			return cerror(409, "idempotency_conflict", "This key was already used for a different request.")
 		}
+	case consumer.ReservationExpired:
+		return cerror(409, "idempotency_key_expired", "Idempotency key has expired after retention pruning.")
 	case consumer.ReservationFull:
 		return cerror(429, "concurrency_limit", "Concurrent run quota exceeded.")
 	}

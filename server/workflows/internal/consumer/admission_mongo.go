@@ -50,9 +50,11 @@ func (r *repository) initMongoAdmissions(ctx context.Context, db *mongo.Database
 			return err
 		}
 	}
+	r.pruned = db.Collection("runloom_consumer_admission_pruned")
 	_, err := r.runs.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "client_id", Value: 1}, {Key: "sequence", Value: 1}}, Options: options.Index().SetUnique(true)},
 		{Keys: bson.D{{Key: "client_id", Value: 1}, {Key: "terminal", Value: 1}, {Key: "checked_at", Value: 1}}},
+		{Keys: bson.D{{Key: "terminal_at", Value: 1}}},
 	})
 	if err != nil {
 		return err
@@ -145,6 +147,20 @@ func (m *mongoAdmissions) Get(ctx context.Context, clientID, runID string) (Run,
 	return run, err == nil, err
 }
 
+func (m *mongoAdmissions) IsPruned(ctx context.Context, clientID, runID string) (bool, error) {
+	var doc struct {
+		ID string `bson:"_id"`
+	}
+	err := m.pruned.FindOne(ctx, bson.M{"_id": clientID + ":" + runID}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (m *mongoAdmissions) Reserve(ctx context.Context, clientID string, run Run, limit int) (Run, Reservation, error) {
 	if err := m.ensureMigrated(ctx, clientID); err != nil {
 		return Run{}, 0, err
@@ -159,6 +175,16 @@ func (m *mongoAdmissions) Reserve(ctx context.Context, clientID string, run Run,
 		if err == nil {
 			decoded, err := openRun(clientID, run.ID, existing.Payload)
 			return reserveOut{run: decoded, res: ReservationExisting}, err
+		}
+		if !errors.Is(err, mongo.ErrNoDocuments) {
+			return nil, err
+		}
+		var prunedDoc struct {
+			ID string `bson:"_id"`
+		}
+		err = m.pruned.FindOne(sc, bson.M{"_id": clientID + ":" + run.ID}).Decode(&prunedDoc)
+		if err == nil {
+			return reserveOut{res: ReservationExpired}, nil
 		}
 		if !errors.Is(err, mongo.ErrNoDocuments) {
 			return nil, err
@@ -622,4 +648,59 @@ func (m *mongoAdmissions) importLegacy(ctx context.Context, clientID string, run
 		return nil, err
 	})
 	return err
+}
+
+func (m *mongoAdmissions) Prune(ctx context.Context, before time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	cursor, err := m.runs.Find(ctx,
+		bson.M{"terminal_at": bson.M{"$ne": nil, "$lt": before.UTC()}},
+		options.Find().SetSort(bson.D{{Key: "terminal_at", Value: 1}}).SetLimit(int64(limit)),
+	)
+	if err != nil {
+		return 0, err
+	}
+	defer cursor.Close(ctx)
+	var docIDs, payloadScopes, headIDs []string
+	var tombstones []mongo.WriteModel
+	for cursor.Next(ctx) {
+		var doc mongoRunDoc
+		if err := cursor.Decode(&doc); err != nil {
+			return 0, err
+		}
+		docIDs = append(docIDs, doc.ID)
+		payloadScopes = append(payloadScopes, "payload_"+doc.RunID)
+		headIDs = append(headIDs, "payload_"+doc.RunID+"/head")
+		tombstones = append(tombstones, mongo.NewUpdateOneModel().
+			SetFilter(bson.M{"_id": doc.ID}).
+			SetUpdate(bson.M{"$setOnInsert": bson.M{"_id": doc.ID}}).
+			SetUpsert(true))
+	}
+	if err := cursor.Err(); err != nil {
+		return 0, err
+	}
+	if len(docIDs) == 0 {
+		return 0, nil
+	}
+	raw, err := m.withTx(ctx, func(sc context.Context) (any, error) {
+		if _, err := m.pruned.BulkWrite(sc, tombstones); err != nil {
+			return 0, err
+		}
+		res, err := m.runs.DeleteMany(sc, bson.M{"_id": bson.M{"$in": docIDs}, "terminal_at": bson.M{"$ne": nil, "$lt": before.UTC()}})
+		if err != nil {
+			return 0, err
+		}
+		if _, err := m.collection.DeleteMany(sc, bson.M{"$or": []bson.M{
+			{"scope": bson.M{"$in": payloadScopes}},
+			{"_id": bson.M{"$in": headIDs}},
+		}}); err != nil {
+			return 0, err
+		}
+		return int(res.DeletedCount), nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return raw.(int), nil
 }

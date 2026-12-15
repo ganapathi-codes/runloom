@@ -23,6 +23,12 @@
 {{- $_ := set $c "RUNLOOM_MAX_DATABASE_CONNECTIONS_PER_TEAM" (toString $.Values.credentialLimits.databaseConnections) -}}
 {{- $_ := set $c "RUNLOOM_MAX_SLACK_CONNECTIONS_PER_TEAM" (toString $.Values.credentialLimits.slackConnections) -}}
 {{- $_ := set $c "RUNLOOM_MAX_STORAGE_CONNECTIONS_PER_TEAM" (toString $.Values.credentialLimits.storageConnections) -}}
+{{- if not (kindIs "invalid" $.Values.consumer.runRetentionDays) -}}
+{{- $days := int $.Values.consumer.runRetentionDays -}}
+{{- $minDays := add (int $.Values.temporal.retentionDays) 1 -}}
+{{- if lt $days $minDays }}{{ fail (printf "consumer.runRetentionDays (%d) must be at least temporal.retentionDays + 1 (%d)" $days $minDays) }}{{ end -}}
+{{- $_ := set $c "RUNLOOM_CONSUMER_RUN_RETENTION_DAYS" (toString $days) -}}
+{{- end -}}
 {{- end -}}
 {{- if eq $component "auth" -}}
 {{- $_ := set $c "RUNLOOM_MAX_SERVICE_ACCOUNTS_PER_TEAM" (toString $.Values.credentialLimits.serviceAccounts) -}}

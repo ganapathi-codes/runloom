@@ -46,6 +46,7 @@ type repository struct {
 	heads        *mongo.Collection
 	rates        *mongo.Collection
 	migrations   *mongo.Collection
+	pruned       *mongo.Collection
 	dir          string
 	migrated     sync.Map
 	rateMigrated sync.Map
@@ -202,6 +203,13 @@ func (r *repository) Get(ctx context.Context, clientID, runID string) (Run, bool
 	return r.admissions.Get(ctx, clientID, runID)
 }
 
+func (r *repository) IsPruned(ctx context.Context, clientID, runID string) (bool, error) {
+	if err := checkKeys(ctx, clientID, runID); err != nil {
+		return false, err
+	}
+	return r.admissions.IsPruned(ctx, clientID, runID)
+}
+
 func (r *repository) Reserve(ctx context.Context, clientID string, run Run, limit int) (Run, Reservation, error) {
 	if err := checkKeys(ctx, clientID, run.ID); err != nil {
 		return Run{}, 0, err
@@ -273,6 +281,13 @@ func (r *repository) Hit(ctx context.Context, clientID string, minute int64, lim
 		return false, err
 	}
 	return r.admissions.Hit(ctx, clientID, minute, limit)
+}
+
+func (r *repository) Prune(ctx context.Context, before time.Time, limit int) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.admissions.Prune(ctx, before, limit)
 }
 
 func (r *repository) Close(ctx context.Context) error {

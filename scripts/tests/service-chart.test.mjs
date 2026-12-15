@@ -206,3 +206,19 @@ test('workflows defaults to rolling updates and accepts a Recreate override', ()
   assert.match(wfRecreate, /strategy:\n\s+type: Recreate/);
   assert.doesNotMatch(wfRecreate, /rollingUpdate:/);
 });
+
+test('consumer.runRetentionDays is omitted by default and renders RUNLOOM_CONSUMER_RUN_RETENTION_DAYS to workflows.yaml when set', () => {
+  const defaults = render();
+  assert.ok(!config(defaults, 'workflows').includes('RUNLOOM_CONSUMER_RUN_RETENTION_DAYS'));
+  assert.ok(!defaults.includes('RUNLOOM_CONSUMER_RUN_RETENTION_DAYS'));
+
+  const enabled = render(['--set', 'consumer.runRetentionDays=45']);
+  assert.ok(config(enabled, 'workflows').includes('RUNLOOM_CONSUMER_RUN_RETENTION_DAYS: "45"'));
+  for (const other of ['auth', 'management', 'worker']) {
+    assert.ok(!config(enabled, other).includes('RUNLOOM_CONSUMER_RUN_RETENTION_DAYS'));
+  }
+
+  for (const invalid of ['consumer.runRetentionDays=0', 'consumer.runRetentionDays=30', 'consumer.runRetentionDays=36501']) {
+    render(['--set', invalid], false);
+  }
+});
