@@ -81,6 +81,7 @@ export interface WorkflowStep {
     headers?: Record<string, string>;
     secret_headers?: Record<string, { secret: string; prefix?: string; allowed_secrets?: string[] }>;
     response_headers?: string[];
+    unredacted_keys?: string[];
     body?: unknown;
   };
   definition_id?: string;

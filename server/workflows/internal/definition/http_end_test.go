@@ -120,3 +120,47 @@ func TestHTTPResponseHeadersValidationAndHints(t *testing.T) {
 	cfReq.Headers = map[string]string{"X-Auth-Email": "ops@example.com"}
 	require.NoError(t, ValidateHTTP(&cfReq))
 }
+
+func TestHTTPUnredactedKeysValidation(t *testing.T) {
+	base := func() model.HTTPRequest {
+		return model.HTTPRequest{URL: "https://api.example.com/send", Method: "POST"}
+	}
+	allowed := base()
+	allowed.UnredactedKeys = []string{
+		"page_tokens", "token_usage", "next_page_token", "nextPageToken",
+		"input_tokens", "cursor_token", "promptTokenCount", "totalTokenCount",
+		"cached_tokens", "reasoning_tokens", "tokens_used", "deltaToken",
+		"skipToken", "change_token", "start_page_token", "page_token_v2",
+	}
+	require.NoError(t, ValidateHTTP(&allowed))
+
+	allowedWord := base()
+	allowedWord.UnredactedKeys = []string{"tokenized", "tokenizer", "prompt_tokens_details", "secretary", "SECRETARIAT", "secretaries_count"}
+	require.NoError(t, ValidateHTTP(&allowedWord))
+
+	for _, badKeys := range [][]string{
+		{"normal_field"}, {"token"}, {"tokens"}, {"access_token"}, {"refresh_token"}, {"id_token"},
+		{"auth_token"}, {"session_token"}, {"api_token"}, {"bearer_token"}, {"secret"}, {"client_secret"},
+		{"secret_key"}, {"signing_secret"}, {"password"}, {"user_password"}, {"api_key"}, {"x_api_key"},
+		{"authorization"}, {"cookie"}, {"set_cookie"}, {"private_key"}, {"access.token"},
+		{"token_value"}, {"oauth2_token"}, {"xsrf_token"}, {"security_token"}, {"private_token"},
+		{"token_auth"}, {"access:token"}, {"auth/token"}, {"idToken"},
+		{"accesstoken"}, {"refreshtoken"}, {"idtoken"}, {"github_token"}, {"slack_token"}, {"stripe_token"},
+		{"user_token"}, {"callback_token"}, {"token_data"},
+		{"request_token"}, {"claim_token"}, {"stream_token"}, {"valid_token"}, {"token_v2"}, {"resume_token"},
+		{"tokenized_card"}, {"tokenized_pan"}, {"card_tokenized"}, {"item_token"}, {"record_token"},
+		{"page_tokens", "PAGE_TOKENS"}, {""}, {" page_tokens "},
+		{"secrEtkey"}, {"pass_word_token"}, {"clientSecret"}, {"clientsecret"}, {"cooKie"}, {"authoriZation"},
+		// Keys with no word boundaries still hide a credential word.
+		{"DATABASEPASSWORD"}, {"databasepassword"}, {"DB_ADMINPASSWD"}, {"MYAPIKEY"}, {"webhooksecret"}, {"SESSIONCOOKIE"},
+		// Plurals, trailing digits, compounds split in the middle and words after the
+		// credential word count too.
+		{"AWSSECRETKEY"}, {"STRIPESECRETKEY"}, {"dbsecrets"}, {"DATABASEPASSWORDS"}, {"SESSIONCOOKIES"},
+		{"PASSWORD1"}, {"secret2"}, {"dbpassword2"}, {"stripeapi_key"}, {"MYAPI_KEY"},
+		{"PASSWORDHASH"}, {"SECRETVALUE"}, {"secretarypassword"},
+	} {
+		h := base()
+		h.UnredactedKeys = badKeys
+		require.Error(t, ValidateHTTP(&h), badKeys)
+	}
+}

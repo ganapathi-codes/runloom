@@ -178,7 +178,14 @@ func (a *HTTP) call(ctx context.Context, input model.HTTPActivityInput, client *
 			return fail("API response must be JSON")
 		}
 	}
-	out := map[string]any{"status_code": response.StatusCode, "body": redactWithReplacer(data, replacer)}
+	var keep map[string]bool
+	if len(h.UnredactedKeys) > 0 {
+		keep = make(map[string]bool, len(h.UnredactedKeys))
+		for _, key := range h.UnredactedKeys {
+			keep[strings.ToLower(key)] = true
+		}
+	}
+	out := map[string]any{"status_code": response.StatusCode, "body": redactWithReplacer(data, replacer, keep)}
 	if len(h.ResponseHeaders) > 0 {
 		headers := map[string]any{}
 		for _, name := range h.ResponseHeaders {
@@ -199,7 +206,7 @@ func (a *HTTP) call(ctx context.Context, input model.HTTPActivityInput, client *
 				}
 				values, joined = scrubbed, strings.Join(scrubbed, ", ")
 			}
-			sanitized, _ := redactWithReplacer(sanitizeResponseHeaderValues(lowerName, values, joined), replacer).(string)
+			sanitized, _ := redactWithReplacer(sanitizeResponseHeaderValues(lowerName, values, joined), replacer, nil).(string)
 			if len(sanitized) > 8192 {
 				return fail("API response header exceeds 8 KiB")
 			}
@@ -661,11 +668,17 @@ func newSecretReplacer(secrets []string) *strings.Replacer {
 	return strings.NewReplacer(pairs...)
 }
 
-func redactHTTP(value any, secrets []string) any {
-	return redactWithReplacer(value, newSecretReplacer(secrets))
+func redactHTTP(value any, secrets []string, keep map[string]bool) any {
+	return redactWithReplacer(value, newSecretReplacer(secrets), keep)
 }
 
-func redactWithReplacer(value any, replacer *strings.Replacer) any {
+func redactWithReplacer(value any, replacer *strings.Replacer, keep map[string]bool) any {
+	return redactValue(value, replacer, keep, false)
+}
+
+// strict is true below a key that unredacted_keys kept. Fields outside such a key
+// are masked exactly as without unredacted_keys.
+func redactValue(value any, replacer *strings.Replacer, keep map[string]bool, strict bool) any {
 	switch v := value.(type) {
 	case string:
 		if replacer != nil {
@@ -674,18 +687,27 @@ func redactWithReplacer(value any, replacer *strings.Replacer) any {
 		return v
 	case []any:
 		for i := range v {
-			v[i] = redactWithReplacer(v[i], replacer)
+			v[i] = redactValue(v[i], replacer, keep, strict)
 		}
 		return v
 	case map[string]any:
 		clean := map[string]any{}
 		for key, item := range v {
-			name := redactWithReplacer(key, replacer).(string)
-			lower := strings.ToLower(key)
-			if strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") || strings.Contains(lower, "api_key") {
+			name := redactWithReplacer(key, replacer, nil).(string)
+			kept := keep[strings.ToLower(key)]
+			mask := definition.IsHeuristicRedactedKey(key) && !kept
+			if !mask && (kept || strict) {
+				// A listed key matches in any letter case: its validated spelling stands
+				// in for token names that lose word boundaries (pageToken vs PAGETOKEN).
+				// Credential words, pairs and compounds stay masked in every case, and
+				// inside a kept value every unlisted ambiguous token name stays masked.
+				credential, blocked := definition.UnredactedKeyRisk(key)
+				mask = credential || (blocked && !kept)
+			}
+			if mask {
 				clean[name] = "[REDACTED]"
 			} else {
-				clean[name] = redactWithReplacer(item, replacer)
+				clean[name] = redactValue(item, replacer, keep, strict || kept)
 			}
 		}
 		return clean

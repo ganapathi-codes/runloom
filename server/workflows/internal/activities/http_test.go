@@ -265,7 +265,7 @@ func TestHTTPResponseHeadersAllowlistAndEncodedSecretScrubbing(t *testing.T) {
 	for k, v := range body2 {
 		require.Equal(t, "[REDACTED]", v, "variant %s leaked: %v", k, v)
 	}
-	require.Equal(t, "[REDACTED]", redactHTTP("REDACT", []string{"REDACT", "ACT"}))
+	require.Equal(t, "[REDACTED]", redactHTTP("REDACT", []string{"REDACT", "ACT"}, nil))
 	shortVars := secretRedactionVariants("ab")
 	require.Contains(t, shortVars, "ab")
 	require.Contains(t, shortVars, base64.StdEncoding.EncodeToString([]byte("ab")))
@@ -414,8 +414,184 @@ func TestHTTPResponseHeaderScrubsMixedCaseSecretBeforeURLCleaning(t *testing.T) 
 func TestHTTPSecretScrubMatchesMixedCasePercentEscapes(t *testing.T) {
 	replacer := newSecretReplacer(secretRedactionVariants("a/b?c"))
 	for _, raw := range []string{"x=a%2fb%3Fc", "x=a%2Fb%3fc", "x=a%2Fb%3Fc", "x=a%2fb%3fc"} {
-		require.Equal(t, "x=[REDACTED]", redactWithReplacer(raw, replacer), raw)
+		require.Equal(t, "x=[REDACTED]", redactWithReplacer(raw, replacer, nil), raw)
 	}
 	// Values without the secret keep their escapes as they are.
-	require.Equal(t, "x=a%2fz", redactWithReplacer("x=a%2fz", replacer))
+	require.Equal(t, "x=a%2fz", redactWithReplacer("x=a%2fz", replacer, nil))
+}
+
+func TestHTTPUnredactedKeysStillScrubsSecretValues(t *testing.T) {
+	a := &HTTP{Secrets: testSecretResolver{}}
+	input := model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:            "https://api.example.com/list",
+			Method:         "GET",
+			SecretHeaders:  map[string]model.SecretHeader{"Authorization": {Secret: "api-key", Prefix: "Bearer "}},
+			UnredactedKeys: []string{"page_tokens", "cursor_token"},
+		},
+	}
+	client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"page_tokens":["p1","synthetic-test-value"],"cursor_token":"cur-42","access_token":"must-redact","token":"must-redact-2"}`)),
+		}, nil
+	})}
+	out, err := a.call(context.Background(), input, client)
+	require.NoError(t, err)
+	body := out["body"].(map[string]any)
+	require.Equal(t, []any{"p1", "[REDACTED]"}, body["page_tokens"])
+	require.Equal(t, "cur-42", body["cursor_token"])
+	require.Equal(t, "[REDACTED]", body["access_token"])
+	require.Equal(t, "[REDACTED]", body["token"])
+}
+
+func TestHTTPUnredactedKeysMatchAnyLetterCase(t *testing.T) {
+	a := &HTTP{Secrets: testSecretResolver{}}
+	input := model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:            "https://api.example.com/list",
+			Method:         "GET",
+			UnredactedKeys: []string{"pageToken", "secreTary"},
+		},
+	}
+	client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{
+				"pageToken": "p1", "pagetoken": "p2", "PAGETOKEN": "p3", "PageToken": "p4",
+				"items": [{"pagetoken": "p5"}, {"PAGETOKEN": "p6", "access_token": "must-redact"}],
+				"secretary": "s1", "SECRETARY": "s2", "secretkey": "must-redact-2",
+				"clientsecret": "must-redact-3", "session_token": "must-redact-4", "token": "must-redact-5"
+			}`)),
+		}, nil
+	})}
+	out, err := a.call(context.Background(), input, client)
+	require.NoError(t, err)
+	body := out["body"].(map[string]any)
+	for key, want := range map[string]string{"pageToken": "p1", "pagetoken": "p2", "PAGETOKEN": "p3", "PageToken": "p4", "secretary": "s1", "SECRETARY": "s2"} {
+		require.Equal(t, want, body[key], key)
+	}
+	items := body["items"].([]any)
+	require.Equal(t, "p5", items[0].(map[string]any)["pagetoken"])
+	require.Equal(t, "p6", items[1].(map[string]any)["PAGETOKEN"])
+	require.Equal(t, "[REDACTED]", items[1].(map[string]any)["access_token"])
+	for _, key := range []string{"secretkey", "clientsecret", "session_token", "token"} {
+		require.Equal(t, "[REDACTED]", body[key], key)
+	}
+}
+
+func TestHTTPUnredactedKeysMasksNestedCredentialsAtEveryDepth(t *testing.T) {
+	a := &HTTP{Secrets: testSecretResolver{}}
+	input := model.HTTPActivityInput{
+		TeamID: "team-a",
+		Request: model.HTTPRequest{
+			URL:            "https://api.example.com/usage",
+			Method:         "GET",
+			SecretHeaders:  map[string]model.SecretHeader{"Authorization": {Secret: "api-key", Prefix: "Bearer "}},
+			UnredactedKeys: []string{"prompt_tokens_details", "usage_tokens_details"},
+		},
+	}
+	client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{
+				"prompt_tokens_details": {
+					"cached_count": 12,
+					"author": "alice",
+					"possession_date": "2026-12-01",
+					"repossession": false,
+					"credentialing_status": "verified",
+					"jwt": "eyJ-nested-jwt",
+					"session_id": "sess-nested",
+					"apiKey": "sk-nested-key",
+					"access_key": "ak-nested-key",
+					"accessKey": "ak-camel-key",
+					"private_key": "pk-nested",
+					"bearer": "bearer-nested",
+					"signature": "sig-nested",
+					"passwd": "pw-nested",
+					"pwd": "pwd-nested",
+					"passphrase": "pp-nested",
+					"otp": "123456",
+					"hmac": "hmac-nested",
+					"authcode": "ac-nested",
+					"authkey": "ak2-nested",
+					"client_auth": "auth-nested",
+					"credential": "cred-nested",
+					"access_token": "tok-nested",
+					"breakdown": [
+						{"count": 4, "possession_date": "2026-12-02", "jwt": "eyJ-arr-jwt", "session_id": "sess-arr", "apiKey": "sk-arr", "access_key": "ak-arr", "signature": "sig-arr", "access_token": "tok-arr"}
+					]
+				},
+				"usage_tokens_details": [
+					{"count": 9, "bearer": "bearer-top-arr", "private_key": "pk-top-arr", "client_auth": "auth-top-arr"}
+				]
+			}`)),
+		}, nil
+	})}
+	out, err := a.call(context.Background(), input, client)
+	require.NoError(t, err)
+	body := out["body"].(map[string]any)
+
+	details := body["prompt_tokens_details"].(map[string]any)
+	require.Equal(t, float64(12), details["cached_count"])
+	require.Equal(t, "alice", details["author"])
+	require.Equal(t, "2026-12-01", details["possession_date"])
+	require.Equal(t, false, details["repossession"])
+	require.Equal(t, "verified", details["credentialing_status"])
+	for _, credKey := range []string{
+		"jwt", "session_id", "apiKey", "access_key", "accessKey", "private_key",
+		"bearer", "signature", "passwd", "pwd", "passphrase", "otp", "hmac",
+		"authcode", "authkey", "client_auth", "credential", "access_token",
+	} {
+		require.Equal(t, "[REDACTED]", details[credKey], "nested key %s must be redacted", credKey)
+	}
+
+	breakdown := details["breakdown"].([]any)
+	require.Len(t, breakdown, 1)
+	entry := breakdown[0].(map[string]any)
+	require.Equal(t, float64(4), entry["count"])
+	require.Equal(t, "2026-12-02", entry["possession_date"])
+	for _, credKey := range []string{"jwt", "session_id", "apiKey", "access_key", "signature", "access_token"} {
+		require.Equal(t, "[REDACTED]", entry[credKey], "array-nested key %s must be redacted", credKey)
+	}
+
+	topArr := body["usage_tokens_details"].([]any)
+	require.Len(t, topArr, 1)
+	topEntry := topArr[0].(map[string]any)
+	require.Equal(t, float64(9), topEntry["count"])
+	for _, credKey := range []string{"bearer", "private_key", "client_auth"} {
+		require.Equal(t, "[REDACTED]", topEntry[credKey], "top array key %s must be redacted", credKey)
+	}
+
+	// Default redaction without unredacted_keys (shared with database steps) preserves non-heuristic fields.
+	defaultOut := redactHTTP(map[string]any{"possession_date": "2026-12-01", "signature_date": "2026-12-02", "access_token": "tok"}, nil, nil).(map[string]any)
+	require.Equal(t, "2026-12-01", defaultOut["possession_date"])
+	require.Equal(t, "2026-12-02", defaultOut["signature_date"])
+	require.Equal(t, "[REDACTED]", defaultOut["access_token"])
+}
+
+func TestHTTPUnredactedKeysLeaveUnrelatedFieldsUnchanged(t *testing.T) {
+	body := `{"tokens_used":5,"sessions":12,"signature_date":"2026-01-01","auth_method":"sso","photo_kenya":"x","access_token":"tok","details":{"tokens_used":1,"sessions":2}}`
+	call := func(keep []string) map[string]any {
+		client := &http.Client{Transport: httpTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+		out, err := (&HTTP{}).call(context.Background(), model.HTTPActivityInput{TeamID: "t", Request: model.HTTPRequest{URL: "https://api.example.com/usage", Method: "GET", UnredactedKeys: keep}}, client)
+		require.NoError(t, err)
+		return out["body"].(map[string]any)
+	}
+	before, after := call(nil), call([]string{"tokens_used"})
+	require.Equal(t, "[REDACTED]", before["tokens_used"])
+	require.Equal(t, float64(5), after["tokens_used"])
+	for _, key := range []string{"sessions", "signature_date", "auth_method", "photo_kenya", "access_token"} {
+		require.Equal(t, before[key], after[key], key)
+	}
+	// The listed key is kept at any depth; its unlisted siblings stay as before.
+	require.Equal(t, map[string]any{"tokens_used": float64(1), "sessions": float64(2)}, after["details"])
 }

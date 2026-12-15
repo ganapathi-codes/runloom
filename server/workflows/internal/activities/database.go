@@ -32,5 +32,5 @@ func (a *Database) Execute(ctx context.Context, in dbnode.Input) (any, error) {
 	if err = json.Unmarshal(raw, &rows); err != nil {
 		return nil, temporal.NewNonRetryableApplicationError("database output cannot be encoded", "DatabaseError", nil)
 	}
-	return redactHTTP(map[string]any{"rows": rows, "affected": result.Affected, "truncated": result.Truncated}, secretRedactionVariants(c.Password)), nil
+	return redactHTTP(map[string]any{"rows": rows, "affected": result.Affected, "truncated": result.Truncated}, secretRedactionVariants(c.Password), nil), nil
 }
