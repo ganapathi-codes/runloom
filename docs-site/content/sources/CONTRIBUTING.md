@@ -81,6 +81,10 @@ RUNLOOM_TEST_MONGODB_URL=mongodb://localhost:27017 go test -count=1 ./internal/s
 
 Create the PostgreSQL test database first; that test leaves records in it. The MongoDB test creates a uniquely named database and drops it during cleanup. Report skipped checks explicitly.
 
+## Pull request unit tests
+
+GitHub Actions runs the **Unit tests** workflow when a pull request opens or reopens and whenever new commits are pushed, including on draft pull requests. Open the PR’s **Checks** tab for results by Go module or Node project. A new push cancels the previous run for that PR. Run a failing suite locally with `go test ./...` in its module, or `npm ci` followed by `npm test` in its project using the Node version in `.nvmrc`. The Review app currently has a browser journey test and no unit-test script.
+
 ## Configure owner approval for GitHub Actions
 
 1. Land the release workflow and `.github/CODEOWNERS` on `master` before the visibility change. If using a `release` branch, create it from that reviewed commit. GitHub reads code owners from the pull request’s base branch. The ownership rule assigns every path, including workflow and policy files, to `@itsneel`. [About code owners](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)

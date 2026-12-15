@@ -26,7 +26,7 @@ test('production creates nine independent HPAs and disruption budgets without He
   for (const role of roles) {
     const deploy = find(docs, 'Deployment', role), hpa = find(docs, 'HorizontalPodAutoscaler', role), pdb = find(docs, 'PodDisruptionBudget', role);
     assert.ok(!deploy.includes('  replicas:'), 'HPA owns the replica count');
-    assert.ok(deploy.includes('rollingUpdate: {maxSurge: 1, maxUnavailable: 0}'));
+    assert.match(deploy, /strategy:\n\s+type: RollingUpdate\n\s+rollingUpdate:\n\s+maxSurge: 1\n\s+maxUnavailable: 0\n/);
     assert.ok(deploy.includes('topologySpreadConstraints:'));
     assert.ok(hpa.includes('apiVersion: autoscaling/v2'));
     assert.ok(hpa.includes(`name: runloom-${role}`));

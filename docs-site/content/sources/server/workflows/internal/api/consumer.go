@@ -762,6 +762,19 @@ func (g *Gateway) reconcileConsumerQuota(ctx context.Context, s *Server, a consu
 	var touched []string
 	var settledCount, okCount int
 	var firstErr error
+	// Keep the reservation, but move a failed check behind unchecked runs.
+	// Otherwise a full batch of failed repairs can block every later completion.
+	rotateFailedCheck := func(id string, err error) {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		touched = append(touched, id)
+		if recCtx.Err() == nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	const reconcileDescribeTimeout = 2 * time.Second
 	var eg errgroup.Group
 	eg.SetLimit(16)
@@ -829,19 +842,9 @@ func (g *Gateway) reconcileConsumerQuota(ctx context.Context, s *Server, a consu
 					mu.Unlock()
 					return nil
 				}
-				// Rotate every check that actually started (including timeouts) so hung
-				// executions cannot starve later runs, while keeping their quota slots
-				// reserved until Temporal confirms a terminal status.
-				if !errors.Is(ctx.Err(), context.Canceled) {
-					mu.Lock()
-					touched = append(touched, entry.ID)
-					if recCtx.Err() == nil && firstErr == nil {
-						firstErr = err
-					}
-					mu.Unlock()
-					if recCtx.Err() == nil {
-						log.Printf("consumer reconcile describe failed: client_id=%s run_id=%s err=%v", a.ClientID, entry.ID, err)
-					}
+				rotateFailedCheck(entry.ID, err)
+				if recCtx.Err() == nil {
+					log.Printf("consumer reconcile describe failed: client_id=%s run_id=%s err=%v", a.ClientID, entry.ID, err)
 				}
 				return nil
 			}
@@ -850,25 +853,13 @@ func (g *Gateway) reconcileConsumerQuota(ctx context.Context, s *Server, a consu
 			// Repair missing start records and workflow.started audits whenever Temporal
 			// confirms an execution, including still-running runs whose status matches.
 			if recErr := g.ensureRunRecord(recCtx, s, a.ClientID, entry, status, temporalID); recErr != nil {
-				if recCtx.Err() == nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = recErr
-					}
-					mu.Unlock()
-				}
+				rotateFailedCheck(entry.ID, recErr)
 				return nil
 			}
 			if consumer.Terminal(status) {
 				settled, sErr := g.ConsumerStore.Settle(recCtx, a.ClientID, entry.ID, status, temporalID)
 				if sErr != nil {
-					if recCtx.Err() == nil {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = sErr
-						}
-						mu.Unlock()
-					}
+					rotateFailedCheck(entry.ID, sErr)
 					return nil
 				}
 				mu.Lock()
@@ -888,12 +879,8 @@ func (g *Gateway) reconcileConsumerQuota(ctx context.Context, s *Server, a consu
 						}
 					}
 					return nil
-				}); uErr != nil && !errors.Is(uErr, consumer.ErrNotFound) && recCtx.Err() == nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = uErr
-					}
-					mu.Unlock()
+				}); uErr != nil && !errors.Is(uErr, consumer.ErrNotFound) {
+					rotateFailedCheck(entry.ID, uErr)
 					return nil
 				}
 				mu.Lock()

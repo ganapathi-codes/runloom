@@ -1408,6 +1408,54 @@ func TestConsumerReconcileAdvancesPastTimedOutBatch(t *testing.T) {
 	require.Equal(t, "completed", row.Status)
 }
 
+// Keep the real admission ordering and rotation, but fill a batch with one failed repair.
+type singleRunBatchStore struct{ consumer.Repository }
+
+func (s singleRunBatchStore) Stalest(ctx context.Context, clientID string, limit int) ([]consumer.Run, error) {
+	return s.Repository.Stalest(ctx, clientID, min(limit, 1))
+}
+
+func TestConsumerReconcileAdvancesPastFailedRunRepair(t *testing.T) {
+	f := newConsumerFixture(t)
+	a := f.account() // two concurrent runs
+	tenant, err := f.g.tenant(t.Context(), a.TeamID)
+	require.NoError(t, err)
+	f.g.ConsumerStore = singleRunBatchStore{f.g.ConsumerStore}
+
+	// Temporal starts both runs, but only the second has a history record.
+	fail := true
+	tenant.server.modules.Runs = failRunStart{tenant.server.modules.Runs, &fail}
+	require.Equal(t, 503, f.call("POST", "/api/v1/runs", a.ClientID, "missing-history", startBody()).Code)
+	first := f.c.options.ID
+	fail = false
+	w := f.call("POST", "/api/v1/runs", a.ClientID, "recorded-run", startBody())
+	require.Equal(t, 202, w.Code, w.Body.String())
+	second := responseID(t, w)
+	f.c.runs[second] = enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+
+	// Keep the repair broken across both passes. Only the completed run may free a slot.
+	fail = true
+	_, err = f.g.reconcileConsumerQuota(t.Context(), tenant.server, a)
+	require.ErrorContains(t, err, "injected run record failure")
+	_, err = f.g.reconcileConsumerQuota(t.Context(), tenant.server, a)
+	require.NoError(t, err)
+	row, ok, err := f.g.ConsumerStore.Get(t.Context(), a.ClientID, second)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "completed", row.Status)
+
+	// The first run is still eligible for repair and still counts against the limit.
+	fail = false
+	_, err = f.g.reconcileConsumerQuota(t.Context(), tenant.server, a)
+	require.NoError(t, err)
+	_, err = tenant.server.modules.Runs.GetRun(first)
+	require.NoError(t, err)
+	require.Equal(t, 202, f.call("POST", "/api/v1/runs", a.ClientID, "use-freed-slot", startBody()).Code)
+	full := f.call("POST", "/api/v1/runs", a.ClientID, "over-quota", startBody())
+	require.Equal(t, 429, full.Code, full.Body.String())
+	require.Contains(t, full.Body.String(), "concurrency_limit")
+}
+
 // When Temporal confirms a still-running execution whose RecordRunStart failed on the
 // start request, reconciliation writes the run record and workflow.started audit
 // immediately (without waiting for completion), preserves the start time, and avoids

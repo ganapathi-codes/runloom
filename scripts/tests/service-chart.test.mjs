@@ -188,20 +188,21 @@ test('credential limits are independently configurable and rendered for the owni
   render(['--set', 'credentialLimits.secrets=0'], false);
 });
 
-test('workflows defaults to Recreate for safe admission upgrades and supports RollingUpdate override', () => {
+test('workflows defaults to rolling updates and accepts a Recreate override', () => {
   const defaults = render();
   const wfDefault = deployment(defaults, 'workflows');
   assert.match(wfDefault, /replicas: 1/);
-  assert.match(wfDefault, /strategy:\n\s+type: Recreate/);
-  assert.doesNotMatch(wfDefault, /maxSurge/);
+  assert.match(wfDefault, /strategy:\n\s+type: RollingUpdate/);
+  assert.match(wfDefault, /maxSurge: 1/);
+  assert.match(wfDefault, /maxUnavailable: 0/);
   assert.match(deployment(defaults, 'auth'), /strategy:\n\s+type: RollingUpdate/);
   assert.match(deployment(defaults, 'management'), /strategy:\n\s+type: RollingUpdate/);
 
-  const hosted = render(['-f', 'charts/runloom/values-production.yaml']);
-  assert.match(deployment(hosted, 'workflows'), /strategy:\n\s+type: Recreate/);
+  const hosted = render(['--is-upgrade', '-f', 'charts/runloom/values-production.yaml']);
+  assert.match(deployment(hosted, 'workflows'), /strategy:\n\s+type: RollingUpdate/);
 
-  const rolling = render(['--set', 'splitServices.workflows.strategy.type=RollingUpdate']);
-  const wfRolling = deployment(rolling, 'workflows');
-  assert.match(wfRolling, /strategy:\n\s+type: RollingUpdate/);
-  assert.match(wfRolling, /maxSurge: 1/);
+  const recreate = render(['--is-upgrade', '--set', 'splitServices.workflows.strategy.type=Recreate']);
+  const wfRecreate = deployment(recreate, 'workflows');
+  assert.match(wfRecreate, /strategy:\n\s+type: Recreate/);
+  assert.doesNotMatch(wfRecreate, /rollingUpdate:/);
 });
