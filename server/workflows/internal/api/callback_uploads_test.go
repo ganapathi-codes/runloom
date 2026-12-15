@@ -157,9 +157,10 @@ func TestCallbackFilesLive(t *testing.T) {
 	require.Equal(t, 409, post(body).Code)
 	body["files"] = []string{target.ID}
 	// Storage can change independently after the PUT. Verify again before delivery.
-	ledger, _, err := f.g.ledger(ctx, a.ClientID)
+	runRec, ok, err := f.g.ConsumerStore.Get(ctx, a.ClientID, id)
 	require.NoError(t, err)
-	staged := filepath.Join(volume, ledger.Runs[id].TemporalRunID, filenode.StagingPath(target.ID))
+	require.True(t, ok)
+	staged := filepath.Join(volume, runRec.TemporalRunID, filenode.StagingPath(target.ID))
 	require.NoError(t, os.WriteFile(staged, corrupt, 0600))
 	require.Equal(t, 422, post(body).Code)
 	require.NoError(t, os.WriteFile(staged, data, 0600))
@@ -200,9 +201,10 @@ func TestCallbackFilesLive(t *testing.T) {
 	var state model.RunState
 	require.NoError(t, q.Get(&state))
 	require.Len(t, state.Files, 2)
-	l, _, err := f.g.ledger(ctx, a.ClientID)
+	runRec, ok, err = f.g.ConsumerStore.Get(ctx, a.ClientID, id)
 	require.NoError(t, err)
-	base := filepath.Join(volume, l.Runs[id].TemporalRunID)
+	require.True(t, ok)
+	base := filepath.Join(volume, runRec.TemporalRunID)
 	key := uploadScope{Run: id}.key()
 	f.g.cleanUploads(ctx, tenant.server.fileStorage, key, time.Now().Add(2*time.Hour))
 	require.NoFileExists(t, filepath.Join(base, filenode.StagingPath(target.ID)))
@@ -274,9 +276,10 @@ func TestCallbackFilesTerminatedLive(t *testing.T) {
 			require.Equal(t, "evidence", gate.StepID)
 			require.Nil(t, gate.Iteration)
 			file, deliver := run.upload(t, gate.StepID)
-			l, _, err := run.f.g.ledger(run.ctx, run.account.ClientID)
+			runRec, ok, err := run.f.g.ConsumerStore.Get(run.ctx, run.account.ClientID, run.id)
 			require.NoError(t, err)
-			exec := l.Runs[run.id].TemporalRunID
+			require.True(t, ok)
+			exec := runRec.TemporalRunID
 			if !during {
 				require.NoError(t, run.c.TerminateWorkflow(run.ctx, run.id, exec, "closed after upload"))
 			}

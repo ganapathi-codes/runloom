@@ -496,7 +496,7 @@ export function studioSpec(workflow, schedule) {
           maxItems: 6,
         },
         requests_per_minute: integer(1, 10000),
-        max_concurrent_runs: integer(1, 100),
+        max_concurrent_runs: integer(1, 10000),
         allow_draft_runs: {
           type: 'boolean',
           default: false,
