@@ -210,6 +210,17 @@ export class App implements OnInit, OnDestroy {
     return this.storageCatalog()?.items.some(connection => connection.id === id && connection.writable);
   }
   clearUnusedUploadCondition(step:WorkflowStep){ if(!step.review_upload && step.review_form) delete step.review_form.upload_when; }
+  setCallbackUploads(step: WorkflowStep, enabled: boolean) {
+    if (enabled) {
+      step.callback_upload = {
+        connection_id: this.newReviewUpload().connection_id ?? '',
+        extensions: ['.pdf'], mode: 'auto', required: false, max_files: 10, expires_seconds: 900,
+      };
+    } else {
+      delete step.callback_upload;
+    }
+    this.markChanged();
+  }
   newReviewUpload() {
     const catalog = this.storageCatalog();
     const connection = catalog?.items.find(item => item.id === catalog.default_id && item.writable);

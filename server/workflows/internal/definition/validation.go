@@ -130,6 +130,9 @@ func NormalizeDraftSnapshot(value model.Definition) (model.Definition, error) {
 			return value, err
 		}
 	}
+	if value.Kind == "child" && len(value.CallbackUploads()) > 0 {
+		return value, fmt.Errorf("callback uploads require a consumer-owned main workflow")
+	}
 	if err := ValidatePromptMappings(value); err != nil {
 		return value, err
 	}
@@ -231,6 +234,9 @@ func normalizeStep(step model.Step, index, length int, seen, seenSignals map[str
 	*count = *count + 1
 	if *count > MaxSteps {
 		return step, fmt.Errorf("definition cannot exceed %d total steps", MaxSteps)
+	}
+	if step.CallbackUpload != nil && (step.Type != "callback" || !step.CallbackUpload.Valid()) {
+		return step, fmt.Errorf("%s.callback_upload requires a callback, a storage connection, allowed extensions and valid limits", stepPath)
 	}
 	if step.Type != "approval" && (step.ReviewDeadline != nil || step.ReviewForm != nil || step.ReviewUpload != nil || len(step.ReviewFields) > 0 || step.ReviewGroup != "" || step.ReviewEvidence != "") {
 		return step, fmt.Errorf("%s review routing is supported only on approval", stepPath)

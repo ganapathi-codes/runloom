@@ -99,6 +99,16 @@ export interface WorkflowStep {
   retry?: RetryPolicy;
   seconds?: number;
   callback_key?: string;
+  callback_upload?: {
+    connection_id: string;
+    extensions: string[];
+    folder?: string;
+    max_size_bytes?: number;
+    mode?: 'auto' | 'direct' | 'proxy';
+    required?: boolean;
+    max_files?: number;
+    expires_seconds?: number;
+  };
   prompt?: string;
   review_upload?: {extensions:string[];max_size_bytes?:number;connection_id?:string;folder?:string};
   review_fields?: ReviewField[];
@@ -237,8 +247,8 @@ export interface RunState {
   completed_steps?: string[];
   waiting_approval?: { step_id: string; prompt: string; group?: string } | null;
   waiting_approvals?: Record<string, { step_id: string; prompt: string; group?: string }>;
-  waiting_callback?: { step_id: string; callback_key: string; prompt: string } | null;
-  waiting_callbacks?: Record<string, { step_id: string; callback_key: string; prompt: string }>;
+  waiting_callback?: { upload?: WorkflowStep['callback_upload']; step_id: string; callback_key: string; prompt: string } | null;
+  waiting_callbacks?: Record<string, { upload?: WorkflowStep['callback_upload']; step_id: string; callback_key: string; prompt: string }>;
   paused_step?: PauseGate | null;
   paused_steps?: Record<string, PauseGate>;
   signal_handlers?: Record<

@@ -10224,7 +10224,7 @@
           "Events"
         ],
         "summary": "Deliver callback payload",
-        "description": "Required access: team editor/admin. Real event delivery; acceptance does not guarantee consumption or completion.",
+        "description": "Required access: team editor/admin. A successful signal does not guarantee completion. A waiting callback that requires files returns 422. Use the consumer upload and callback endpoints with the service account that started the run.",
         "x-required-role": "team editor/admin",
         "parameters": [
           {
@@ -10576,7 +10576,7 @@
           "Events"
         ],
         "summary": "Deliver callback using step in URL",
-        "description": "Required access: team editor/admin. Not anonymous. Human token and authorized team editor required.",
+        "description": "Required access: team editor/admin. A successful signal does not guarantee completion. A waiting callback that requires files returns 422. Use the consumer upload and callback endpoints with the service account that started the run.",
         "x-required-role": "team editor/admin",
         "parameters": [
           {
@@ -19911,6 +19911,62 @@
               },
               "type": {
                 "const": "callback"
+              },
+              "callback_upload": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "extensions",
+                  "connection_id"
+                ],
+                "properties": {
+                  "connection_id": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                  },
+                  "folder": {
+                    "type": "string",
+                    "maxLength": 900
+                  },
+                  "extensions": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\.[a-z0-9]{1,12}(\\.[a-z0-9]{1,12})?$"
+                    }
+                  },
+                  "max_size_bytes": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "mode": {
+                    "enum": [
+                      "auto",
+                      "direct",
+                      "proxy"
+                    ],
+                    "default": "auto"
+                  },
+                  "max_files": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "default": 10
+                  },
+                  "required": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "expires_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 3600,
+                    "default": 900
+                  }
+                }
               },
               "callback_key": {
                 "$ref": "#/components/schemas/WorkflowDefinition/$defs/activity-name"

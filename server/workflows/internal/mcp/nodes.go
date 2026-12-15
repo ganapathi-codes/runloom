@@ -125,6 +125,9 @@ func (n *Nodes) Tool(name, kind string) (any, error) {
 	}
 	// Include reference definitions so recursive and nested schemas resolve locally.
 	result := map[string]any{"type": kind, "name": labels[kind], "schema": map[string]any{"$ref": "#/$defs/" + key, "$defs": n.defs}, "example": raw, "expression_fields": expressions[kind], "expression_roots": []string{"input", "steps", "env", "run"}, "expression_examples": []string{"${input.order_id}", "${steps.lookup.output}", "${env.ORDERS_API_URL}", "${run.workflow_id}", "${run.root_workflow_id}"}, "contextual_roots": map[string]string{"signal": "inside a signal handler", "item": "inside collection expressions", "loop": "inside iteration bodies; loop.index starts at zero", "failure": "inside the failure handler path"}, "example_output_schema": definition.StepOutputSchema(example)}
+	if kind == "callback" {
+		result["authoring_hints"] = []string{"To receive documents from a service account, set callback_upload.connection_id to a writable ID from list_storage_connections and set extensions, for example [.pdf]. Use a main workflow started by that account.", "Request one upload per file and then submit the file IDs with the callback payload. Read output.file.path for the first attachment and output.files for all attachments."}
+	}
 	if kind == "approval" {
 		result["authoring_hints"] = []string{"Replace the example review_group with a name returned by list_review_groups.", "For an optional deadline handoff, use a different active team group from list_review_groups in review_deadline.escalate_to.", "For a connection-backed upload, replace the example review_upload.connection_id with a writable ID returned by list_storage_connections. Omit review_upload for a review without files."}
 	}

@@ -1462,6 +1462,8 @@ export function studioSpec(workflow, schedule) {
     result: array(ref('Audit')),
     parameters: [limit(200, 1000), query('workflow_id', str()), query('definition_id', str())],
   });
+  const callbackDelivery =
+    'A successful signal does not guarantee completion. A waiting callback that requires files returns 422. Use the consumer upload and callback endpoints with the service account that started the run.';
   for (const [action, title] of [
     ['approvals', 'Submit approval decision'],
     ['callbacks', 'Deliver callback payload'],
@@ -1477,7 +1479,9 @@ export function studioSpec(workflow, schedule) {
       description:
         action === 'resume'
           ? 'Acceptance is signal delivery, not continuation. Read current pause first; early resumes may buffer by step ID. Budget enforcement is rechecked. A canceled/completed run cannot resume. Child pauses require the child run ID.'
-          : 'Real event delivery; acceptance does not guarantee consumption or completion.',
+          : action === 'callbacks'
+            ? callbackDelivery
+            : 'Real event delivery; acceptance does not guarantee consumption or completion.',
     });
   add(
     'post',
@@ -1488,7 +1492,7 @@ export function studioSpec(workflow, schedule) {
     {
       body: ref('Payload'),
       result: obj({ accepted: bool }),
-      description: 'Not anonymous. Human token and authorized team editor required.',
+      description: callbackDelivery,
     },
   );
   add('post', '/runs/{id}/signals/{signal}', 'sendSignal', 'Events', 'Deliver named signal', {

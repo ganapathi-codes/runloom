@@ -138,7 +138,29 @@ A wait uses a Temporal durable timer. `seconds` must be from 1 through 31,536,00
 
 ### Callback
 
-A callback pauses at a durable gate until an external system sends the `callback` signal for the exact run and step identifier. `callback_key` names the expected business event for integrations and audit screens. The event contains JSON `payload` plus an `actor`; both become the step output. The API replaces any supplied actor with the verified user subject and requires a team editor/admin token plus `X-Runloom-Team`. An optional timeout can either fail the run or continue with a timed-out output. Integration-level idempotency and replay protection remain operator responsibilities.
+A callback pauses at a durable gate until an external system sends the `callback` signal for the exact run and step identifier. `callback_key` names the expected business event for integrations and audit screens. The event contains JSON `payload` plus an `actor`; both become the step output. The Studio API uses the authenticated editor or admin and requires `X-Runloom-Team`. The consumer API records the owning service account. An optional timeout can either fail the run or continue with a timed-out output. Integration-level idempotency and replay protection remain operator responsibilities.
+
+To accept [machine callback attachments](consumer-api.md#attach-pdf-evidence-to-a-callback), add `callback_upload` to a main workflow's Callback step. For example, this step requires PDF evidence.
+
+```json
+{
+  "id": "evidence",
+  "type": "callback",
+  "callback_key": "evidence.ready",
+  "prompt": "Wait for the evidence report",
+  "callback_upload": {
+    "connection_id": "reports",
+    "extensions": [".pdf"],
+    "mode": "auto",
+    "required": true,
+    "max_files": 3,
+    "max_size_bytes": 10000000,
+    "expires_seconds": 900
+  }
+}
+```
+
+Set `connection_id` to a writable team storage connection. Supply 1–16 unique lowercase extensions with leading dots. Optional `folder` is relative to the run and defaults to `callbacks`. The modes are `auto`, `direct` and `proxy`. The default upload window is 900 seconds, with a range of 60–3600. The default file count is 10, with a range of 1–10. When `required` is true, ordinary signals cannot satisfy the gate. The default is false. On delivery, `output.files` holds file references and `output.file` holds the first one when present. File bytes stay out of workflow history. A callback timeout does not extend when an upload starts.
 
 ### Independent Temporal signal-handler paths
 

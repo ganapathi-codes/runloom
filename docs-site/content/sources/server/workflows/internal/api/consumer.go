@@ -93,7 +93,14 @@ func (g *Gateway) consumerRequest(w http.ResponseWriter, r *http.Request) {
 		consumerFailure(w, cerror(401, "unauthorized", "Service account access token required."))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	timeout := 20 * time.Second
+	if isCallbackRoute(r.Method, strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")) {
+		timeout = 5 * time.Minute
+		controller := http.NewResponseController(w)
+		_ = controller.SetReadDeadline(time.Now().Add(timeout))
+		_ = controller.SetWriteDeadline(time.Now().Add(timeout))
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	identity, err := g.ConsumerVerifier.Verify(ctx, token)
@@ -132,7 +139,7 @@ func (g *Gateway) serveAccountExecution(w http.ResponseWriter, r *http.Request, 
 		scope = "runs:start"
 	case r.Method == "GET" && (path == "runs" || strings.HasPrefix(path, "runs/")):
 		scope = "runs:read"
-	case r.Method == "POST" && len(parts) == 4 && parts[0] == "runs" && parts[1] != "" && parts[2] == "callbacks" && parts[3] != "":
+	case isCallbackRoute(r.Method, parts):
 		scope = "runs:callback"
 	case r.Method == "POST" && len(parts) == 3 && parts[0] == "runs" && parts[2] == "cancel":
 		scope = "runs:cancel"
@@ -174,7 +181,7 @@ func (g *Gateway) serveAccountExecution(w http.ResponseWriter, r *http.Request, 
 		case path == "runs":
 			err = g.consumerRuns(w, r, tenant.server, a)
 		default:
-			err = g.consumerRun(w, r, tenant.server, a, parts, scope)
+			err = g.consumerRun(w, r, tenant.server, a, parts, scope, scopes)
 		}
 		if err != nil {
 			consumerFailure(w, err)
@@ -396,6 +403,9 @@ func (g *Gateway) consumerStart(w http.ResponseWriter, r *http.Request, s *Serve
 	if err != nil {
 		return err
 	}
+	if prepared.Definition.RequiresCallbackFiles() && !slices.Contains(a.Scopes, "runs:callback") {
+		return cerror(403, "insufficient_scope", "This workflow requires a service account granted runs:callback.")
+	}
 	// Refresh active reservations before enforcing concurrency. Unknown executions
 	// retain their slot; an outage must never accidentally release quota.
 	l, _, err = g.ledger(r.Context(), a.ClientID)
@@ -554,6 +564,9 @@ func (s *Server) prepareConsumerInput(r *http.Request, id string, version int, f
 	if definition.ValidateInput(value.InputSchema, fields) != nil {
 		return out, cerror(422, "invalid_input", "Input does not match the workflow schema.")
 	}
+	if err := s.validateCallbackStorage(r, value); err != nil {
+		return out, cerror(422, "invalid_destination", err.Error())
+	}
 	out, err = s.runSnapshots(r, value, fields, false, version == 0)
 	if errors.Is(err, store.ErrRetired) {
 		return out, err
@@ -634,7 +647,7 @@ func (g *Gateway) consumerRuns(w http.ResponseWriter, r *http.Request, s *Server
 	writeJSON(w, 200, map[string]any{"items": items, "next_cursor": next})
 	return nil
 }
-func (g *Gateway) consumerRun(w http.ResponseWriter, r *http.Request, s *Server, a consumer.Account, parts []string, scope string) error {
+func (g *Gateway) consumerRun(w http.ResponseWriter, r *http.Request, s *Server, a consumer.Account, parts []string, scope string, scopes []string) error {
 	if len(parts) < 2 || (scope == "runs:read" && len(parts) != 2) {
 		return cerror(404, "not_found", "Run not found.")
 	}
@@ -660,7 +673,7 @@ func (g *Gateway) consumerRun(w http.ResponseWriter, r *http.Request, s *Server,
 	}
 	run = l.Runs[id]
 	if scope == "runs:callback" {
-		return consumerCallback(w, r, s, run, parts[3], a.ClientID)
+		return g.consumerCallback(w, r, s, run, parts, a)
 	}
 	if scope == "runs:cancel" {
 		if run.TemporalRunID == "" {
@@ -684,11 +697,18 @@ func (g *Gateway) consumerRun(w http.ResponseWriter, r *http.Request, s *Server,
 	if run.TemporalRunID != "" && !consumer.Terminal(run.Status) {
 		encoded, queryErr := s.temporal.QueryWorkflow(r.Context(), id, run.TemporalRunID, "status")
 		var state model.RunState
-		if queryErr == nil && encoded.Get(&state) == nil && state.Status == "paused" && state.PausedStep != nil && state.PausedStep.Budget != nil {
-			response["status"] = "paused"
-			response["pause_reason"] = "llm_budget_limit"
-			if state.PausedStep.Budget.Reason == "budget_accounting_unavailable" {
-				response["pause_reason"] = "llm_budget_accounting_unavailable"
+		if queryErr == nil && encoded.Get(&state) == nil {
+			if slices.Contains(a.Scopes, "runs:callback") && slices.Contains(scopes, "runs:callback") {
+				if waiting := waitingFileCallbacks(state); len(waiting) > 0 {
+					response["waiting_callbacks"] = waiting
+				}
+			}
+			if state.Status == "paused" && state.PausedStep != nil && state.PausedStep.Budget != nil {
+				response["status"] = "paused"
+				response["pause_reason"] = "llm_budget_limit"
+				if state.PausedStep.Budget.Reason == "budget_accounting_unavailable" {
+					response["pause_reason"] = "llm_budget_accounting_unavailable"
+				}
 			}
 		}
 	}
@@ -713,14 +733,47 @@ func (g *Gateway) consumerRun(w http.ResponseWriter, r *http.Request, s *Server,
 	return nil
 }
 
+// Only expose addressing data, never the gate's prompt or storage configuration.
+type waitingFileCallback struct {
+	StepID    string `json:"step_id"`
+	NodeID    string `json:"node_id"`
+	Iteration *int   `json:"iteration,omitempty"`
+	Required  bool   `json:"required"`
+}
+
+func waitingFileCallbacks(state model.RunState) []waitingFileCallback {
+	var waiting []waitingFileCallback
+	for _, gate := range state.WaitingCallbacks {
+		if gate.Upload == nil {
+			continue
+		}
+		node := gate.NodeID
+		if node == "" {
+			node = gate.StepID
+		}
+		waiting = append(waiting, waitingFileCallback{StepID: gate.StepID, NodeID: node, Iteration: gate.Iteration, Required: gate.Upload.Required})
+	}
+	sort.Slice(waiting, func(i, j int) bool { return waiting[i].StepID < waiting[j].StepID })
+	return waiting
+}
+
 // Deliver only to the active callback gate in the confirmed, account-owned execution.
-func consumerCallback(w http.ResponseWriter, r *http.Request, s *Server, run consumer.Run, step, clientID string) error {
+func (g *Gateway) consumerCallback(w http.ResponseWriter, r *http.Request, s *Server, run consumer.Run, parts []string, a consumer.Account) error {
+	step, clientID := parts[3], a.ClientID
+	scope := uploadScope{Run: run.ID, Execution: run.TemporalRunID, Step: step, Team: a.TeamID, Client: clientID, Generation: a.Generation}
+	if len(parts) > 4 {
+		return g.callbackUpload(w, r, s, scope, parts, consumer.Terminal(run.Status))
+	}
 	var body struct {
 		Payload json.RawMessage `json:"payload"`
+		Files   []string        `json:"files,omitempty"`
 	}
 	var payload any
 	if decodeJSON(w, r, &body) != nil || json.Unmarshal(body.Payload, &payload) != nil {
 		return cerror(422, "invalid_request", "Provide a JSON payload.")
+	}
+	if len(body.Files) > 0 {
+		return g.finishCallback(w, r, s, scope, run, body.Files, body.Payload, payload)
 	}
 	if run.TemporalRunID == "" || consumer.Terminal(run.Status) {
 		return cerror(409, "callback_not_waiting", "Run is not waiting for this callback.")
@@ -735,6 +788,9 @@ func consumerCallback(w http.ResponseWriter, r *http.Request, s *Server, run con
 	}
 	if _, ok := state.WaitingCallbacks[step]; !ok && (state.WaitingCallback == nil || state.WaitingCallback.StepID != step) {
 		return cerror(409, "callback_not_waiting", "Run is not waiting for this callback.")
+	}
+	if requiresCallbackFiles(state, step) {
+		return cerror(422, "files_required", "This callback requires uploaded files.")
 	}
 	event := model.WorkflowEvent{StepID: step, Actor: "service-account:" + clientID, Payload: payload}
 	if err := s.temporal.SignalWorkflow(r.Context(), run.ID, run.TemporalRunID, "callback", event); err != nil {

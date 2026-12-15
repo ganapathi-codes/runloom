@@ -82,6 +82,7 @@ type Step struct {
 	ReviewDeadline  *ReviewDeadline      `json:"review_deadline,omitempty"`
 	ReviewGroup     string               `json:"review_group,omitempty"`
 	ReviewEvidence  string               `json:"review_evidence,omitempty"`
+	CallbackUpload  *CallbackUpload      `json:"callback_upload,omitempty"`
 	CallbackKey     string               `json:"callback_key,omitempty"`
 	Message         string               `json:"message,omitempty"`
 	SignalName      string               `json:"signal_name,omitempty"`
@@ -267,9 +268,13 @@ type ApprovalGate struct {
 }
 
 type CallbackGate struct {
-	StepID      string `json:"step_id"`
-	CallbackKey string `json:"callback_key"`
-	Prompt      string `json:"prompt"`
+	NodeID      string          `json:"node_id,omitempty"`
+	Iteration   *int            `json:"iteration,omitempty"`
+	Upload      *CallbackUpload `json:"upload,omitempty"`
+	Instance    uint64          `json:"instance,omitempty"`
+	StepID      string          `json:"step_id"`
+	CallbackKey string          `json:"callback_key"`
+	Prompt      string          `json:"prompt"`
 }
 
 type PauseGate struct {
@@ -364,6 +369,10 @@ func ExecutionSteps(d Definition) []Step {
 // Handler-enabled snapshots use new workflow types. Old workers cannot silently
 // decode away the new field and execute only the main path during a rollout.
 func WorkflowType(base string, input RunInput) string {
+	// A worker that predates file callbacks must not decode away required files.
+	if len(input.Definition.CallbackUploads()) != 0 {
+		return base + "WithCallbackFiles"
+	}
 	if len(input.Definition.SignalHandlers) > 0 {
 		return base + "WithSignalHandlers"
 	}

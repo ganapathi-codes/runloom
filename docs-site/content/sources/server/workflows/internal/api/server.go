@@ -598,6 +598,10 @@ func (s *Server) publishDraftGraph(w http.ResponseWriter, r *http.Request, draft
 		}
 		return
 	}
+	if err = s.validateCallbackStorage(r, draft); err != nil {
+		writeError(w, 422, err)
+		return
+	}
 	if _, err = s.hydratePrompts(r, draft); err != nil {
 		writeError(w, 422, err)
 		return
@@ -804,6 +808,23 @@ func (s *Server) callbackRun(w http.ResponseWriter, r *http.Request) {
 	s.signalEvent(w, r, "callback")
 }
 
+func (s *Server) allowJSONCallback(w http.ResponseWriter, r *http.Request, step string) bool {
+	encoded, err := s.temporal.QueryWorkflow(r.Context(), r.PathValue("id"), "", "status")
+	var state model.RunState
+	if err == nil {
+		err = encoded.Get(&state)
+	}
+	if err != nil {
+		writeTemporalError(w, err)
+		return false
+	}
+	if requiresCallbackFiles(state, step) {
+		writeError(w, http.StatusUnprocessableEntity, errors.New("This callback requires uploaded files. Use the consumer callback upload API with the service account that started this run."))
+		return false
+	}
+	return true
+}
+
 func (s *Server) publicCallback(w http.ResponseWriter, r *http.Request) {
 	var body payloadRequest
 	if err := decodeJSON(w, r, &body); err != nil {
@@ -815,6 +836,9 @@ func (s *Server) publicCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := model.WorkflowEvent{StepID: r.PathValue("step"), Payload: body.Payload, Actor: requestActor(r, "api-user")}
+	if !s.allowJSONCallback(w, r, event.StepID) {
+		return
+	}
 	if err := s.temporal.SignalWorkflow(r.Context(), r.PathValue("id"), "", "callback", event); err != nil {
 		writeTemporalError(w, err)
 		return
@@ -903,6 +927,9 @@ func (s *Server) signalEvent(w http.ResponseWriter, r *http.Request, signalName 
 		return
 	}
 	event.Actor = requestActor(r, "api-user")
+	if signalName == "callback" && !s.allowJSONCallback(w, r, event.StepID) {
+		return
+	}
 	if err := s.temporal.SignalWorkflow(r.Context(), r.PathValue("id"), "", signalName, event); err != nil {
 		writeTemporalError(w, err)
 		return

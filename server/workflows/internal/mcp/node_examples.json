@@ -229,6 +229,12 @@
     "name": "Receive provisioning result",
     "type": "callback",
     "callback_key": "provisioning.ready",
+    "callback_upload": {
+      "connection_id": "documents",
+      "extensions": [".pdf"],
+      "mode": "auto",
+      "required": false
+    },
     "prompt": "Wait for the provisioning system to return account details",
     "timeout_seconds": 86400,
     "on_timeout": "fail"

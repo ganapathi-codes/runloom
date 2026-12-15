@@ -53,7 +53,7 @@ Content-Type: application/json
 
 `Content-Type` is needed for JSON bodies. Do not send a Studio token, ID token, client secret or password to an execution endpoint. Do not place secrets or tokens in URLs or browser storage. Examples use placeholders and synthetic data; starts can execute real external side effects and incur costs.
 
-Typed request bodies reject unknown fields and multiple JSON values; the request body limit is 1 MiB. Start input plus pinned definition/dependency snapshots is also bounded by the workflow contract. URL-encode path parameters. Responses are JSON with `Cache-Control: no-store`. Poll status with backoff and a caller deadline; successful HTTP acceptance is not workflow completion.
+Typed JSON request bodies reject unknown fields and multiple JSON values. The JSON request limit is 1 MiB. Binary callback uploads have a separate file limit. Start input plus pinned definition/dependency snapshots is also bounded by the workflow contract. URL-encode path parameters. Responses are JSON with `Cache-Control: no-store`. Poll status with backoff and a caller deadline; successful HTTP acceptance is not workflow completion.
 
 ## List and inspect accessible workflows
 
@@ -180,6 +180,67 @@ Content-Type: application/json
 Use the run ID returned by start and the Callback node’s step ID. The node receives the JSON payload and the authenticated service-account actor. HTTP 202 acknowledges delivery. HTTP 409 means the step is not waiting or the execution has already finished. Delivery and workflow completion are separate events. A callback does not carry an exactly-once guarantee. After an ambiguous network failure, check the run before sending again.
 
 For an existing external Keycloak realm, add an OpenID Connect client scope named `runs:callback` with **Include in token scope** enabled. Create a service account with the required scopes before starting the run. Existing accounts retain their immutable scopes; a replacement account cannot take ownership of an earlier run.
+
+### Attach PDF evidence to a callback
+
+A service can send evidence directly to a waiting run. Keep the business result in JSON and transfer the file as raw bytes. If the upstream system produces base64, decode it once in that service before computing the byte count and checksum. No intermediary workflow is needed.
+
+1. In Runloom Studio, open a **Callback** node on a main workflow and enable **Accept files from the calling service**. Choose a writable [storage connection](file-operations.md), set **Allowed extensions** to `.pdf` and turn on **Require at least one file to resume** if the evidence is mandatory. Publish the workflow or grant the caller permission to test its saved draft.
+2. Start the run with a service account granted `runs:start` and `runs:callback`. Use that same account, an access token with `runs:callback` and the original version grant for all Runloom upload and delivery calls. A required attachment rules out Studio-only starts, webhooks and schedules. For a draft test, use version `0` with explicit draft access.
+3. Once the run reaches the step, request an upload for each file. In this example, `evidence` is the step ID. Use the exact size and the lowercase hexadecimal SHA-256 of the raw bytes. The media type defaults to `application/octet-stream`. File extensions and declared media types do not establish the document's contents.
+4. Send a single PUT with the returned headers and the exact bytes. For `direct`, use the absolute HTTPS URL without any Runloom credentials. For `proxy`, resolve the returned path against the consumer origin and authenticate with the same service account. Never log the response, signed URL or credentials. Do not follow redirects with credentials.
+5. After the PUT succeeds, submit the file IDs in the desired order with the callback payload. Wait for HTTP 202, then check the run status. A PUT alone leaves the step waiting.
+
+For callbacks inside loops or signal handlers, call `GET /api/v1/runs/{id}` with the owning account. Both the account and token need `runs:read` and `runs:callback` for this lookup. Match `node_id` to the workflow node and `iteration` to the zero-based loop index when present. For example, a status response can include this entry.
+
+```json
+{
+  "waiting_callbacks": [
+    {"node_id": "evidence", "step_id": "action-2d05ce604b8353a53ab760fd503acbef37f60f61", "iteration": 0, "required": true}
+  ]
+}
+```
+
+Use the returned `step_id` in place of `evidence` in both request paths. Never infer the ID from the list order. If there is no matching entry, check the run status and wait for the intended step before requesting an upload. Studio rejects JSON-only delivery with HTTP 422 when a waiting callback requires files.
+
+The following Bash example requires curl, jq and OpenSSL. Set `ORIGIN` to the consumer origin without `/api/v1`, `TOKEN` to a consumer access token and `RUN_ID` to the ID returned by start. It uploads a real file, can incur storage costs and resumes the run.
+
+```bash
+set -euo pipefail
+callback="$ORIGIN/api/v1/runs/$RUN_ID/callbacks/evidence"
+file=evidence.pdf
+meta=$(jq -n --arg name "$file" --argjson size "$(wc -c < "$file")" \
+  --arg hash "$(openssl dgst -sha256 -r "$file" | cut -d' ' -f1)" \
+  '{name:$name, size_bytes:$size, sha256:$hash, content_type:"application/pdf"}')
+ticket=$(curl -fsS -H "Authorization: Bearer $TOKEN" --json "$meta" "$callback/uploads")
+url=$(jq -er '.upload_url' <<<"$ticket")
+headers=()
+while IFS= read -r header; do
+  headers+=(-H "$header")
+done < <(jq -r '.headers | to_entries[] | "\(.key): \(.value)"' <<<"$ticket")
+case "$(jq -er '.mode' <<<"$ticket")" in
+  direct) [[ "$url" == https://* ]] || exit 1 ;;
+  proxy) [[ "$url" == /api/v1/runs/* ]] || exit 1
+         url="$ORIGIN$url"
+         headers+=(-H "Authorization: Bearer $TOKEN") ;;
+  *) exit 1 ;;
+esac
+status=$(curl -fsS -o /dev/null -w '%{http_code}' "${headers[@]}" -T "$file" "$url")
+[[ "$status" == 2?? ]] || exit 1
+body=$(jq -c '{payload:{status:"complete"}, files:[.file_id]}' <<<"$ticket")
+curl -fsS -H "Authorization: Bearer $TOKEN" --json "$body" "$callback"
+```
+
+The API verifies each staged object's size and digest before copying it to a separate run path. A still-valid upload URL cannot replace that copy. The workflow receives `${steps.evidence.output.payload}`, `${steps.evidence.output.file.path}` for the first attachment and `${steps.evidence.output.files}` for the list. Each file includes `id`, `name`, `connection_id`, `path`, `content_type`, `size_bytes` and `sha256`. The stored name uses a generated UUID and the allowed extension. The supplied name remains visible in run data, so avoid sensitive filenames. Use **Download all files** in run history to retrieve the current stored copies.
+
+### Upload limits and recovery
+
+The upload window defaults to 900 seconds and covers both upload and callback delivery. Each step accepts up to 10 files, with a lower optional count and per-file byte limit. Their combined size cannot exceed the deployment file limit. **Automatic** attempts direct signing first and uses Runloom when signing is unavailable. Select **Through Runloom** for private endpoints that the caller cannot reach. There is no automatic retry through Runloom after a cloud PUT fails.
+
+1. HTTP 409 can mean the step is not waiting, the upload is unavailable, or the file belongs to a different run, step occurrence, credential generation or destination. Check the error code. Retry only when the correct gate is waiting. A repeated step needs new tickets.
+2. HTTP 410 means the upload window closed. Request new uploads if the callback is still waiting. HTTP 413 means a file or total exceeds the limit. HTTP 415 means a proxy PUT used the wrong media type. HTTP 422 means missing files, invalid metadata or a checksum mismatch. For a bad cloud object, issue a fresh upload.
+3. If the final response is lost, retry the same JSON with the same ordered IDs before expiry. A successful replay returns 202 without advancing the workflow twice. A changed payload cannot reuse an accepted file. Plain JSON callbacks retain their existing signal semantics. Check the run after expiry or a conflict.
+4. HTTP 429 can mean too many pending uploads or requests. Reuse outstanding tickets and respect `Retry-After`. For HTTP 503, check storage permissions and retry the same delivery after checking the run. Revoking the account prevents delivery but a signed cloud URL can remain usable for its staging object until it expires.
 
 ## Stop and resume availability
 
@@ -319,6 +380,8 @@ The machine-readable [OpenAPI document](../server/workflows/internal/api/consume
 | POST | `/runs` | `runs:start` | 202, `{id,definition_id,version,status}` |
 | GET | `/runs` | `runs:read` | 200, `{items,next_cursor}` |
 | GET | `/runs/{id}` | `runs:read` | 200, owned run status and optional permitted data |
+| POST | `/runs/{id}/callbacks/{step}/uploads` | `runs:callback` | 201, file ID, mode, URL, method, headers and expiry |
+| PUT | `/runs/{id}/callbacks/{step}/uploads/{file}` | `runs:callback` | 204, empty response for proxy uploads |
 | POST | `/runs/{id}/callbacks/{step}` | `runs:callback` | 202, `{accepted:true}` |
 | POST | `/runs/{id}/cancel` | `runs:cancel` | 202, `{id,cancel_requested:true}` |
 

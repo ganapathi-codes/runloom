@@ -87,6 +87,13 @@ func NewGateway() (http.Handler, error) {
 			reply(w, nil, ErrUnavailable)
 			return
 		}
+		if (r.Method == "PUT" || r.Method == "POST") && strings.HasPrefix(r.URL.Path, "/api/v1/runs/") && strings.Contains(r.URL.Path, "/callbacks/") {
+			controller := http.NewResponseController(w)
+			_ = controller.SetReadDeadline(time.Now().Add(6 * time.Minute))
+			_ = controller.SetWriteDeadline(time.Now().Add(6 * time.Minute))
+			filesProxy.ServeHTTP(w, r)
+			return
+		}
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/studio/runs/") && strings.HasSuffix(r.URL.Path, "/files.zip") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 			filesProxy.ServeHTTP(w, r)

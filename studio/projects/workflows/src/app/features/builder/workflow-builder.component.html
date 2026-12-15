@@ -1240,10 +1240,77 @@
                         <option value="continue">Continue without data</option>
                       </select></label
                     >
-                    <div class="endpoint-preview">
-                      <span>Callback endpoint</span
-                      ><code>POST /api/v1/studio/callbacks/&lt;run-id&gt;/{{ step.id }}</code>
-                    </div>
+                    <label class="field">
+                      <span>Accept files from the calling service</span>
+                      <input type="checkbox" [ngModel]="!!step.callback_upload"
+                        (ngModelChange)="setCallbackUploads(step, $event)" />
+                    </label>
+                    @if (step.callback_upload; as upload) {
+                      <p>Start the run with a service account that has <code>runs:callback</code>. The same account uploads files and sends the result.</p>
+                      <label class="field"><span>Upload destination</span>
+                        <select [(ngModel)]="upload.connection_id" (ngModelChange)="markChanged()" required>
+                          <option value="" disabled>Select writable storage</option>
+                          @if (upload.connection_id && !hasWritableUploadDestination(upload.connection_id)) {
+                            <option [value]="upload.connection_id" disabled>{{ upload.connection_id }} · unavailable</option>
+                          }
+                          @for (connection of storageCatalog()?.items; track connection.id) {
+                            @if (connection.writable) {
+                              <option [value]="connection.id">{{ connection.name || connection.id }}</option>
+                            }
+                          }
+                        </select>
+                        <small *ngIf="!hasWritableUploadDestination(upload.connection_id)">Choose a writable connection from Connections before publishing.</small>
+                      </label>
+                      <label class="field"><span>Folder within the run</span>
+                        <input [ngModel]="upload.folder" (ngModelChange)="upload.folder = $event || undefined; markChanged()" placeholder="callbacks" />
+                      </label>
+                      <label class="field"><span>Transfer method</span>
+                        <select [ngModel]="upload.mode || 'auto'" (ngModelChange)="upload.mode = $event; markChanged()">
+                          <option value="auto">Automatic · direct when signing is available</option>
+                          <option value="direct">Direct to cloud storage</option>
+                          <option value="proxy">Through Runloom</option>
+                        </select>
+                        <small>Use Runloom for private storage or mounted volumes. Direct uploads require the caller to reach cloud storage.</small>
+                      </label>
+                      <label class="field"><span>Allowed extensions</span>
+                        <input [ngModel]="upload.extensions.join(', ')" placeholder=".pdf, .png"
+                          (ngModelChange)="upload.extensions = $event.toLowerCase().replaceAll(' ', '').split(','); markChanged()" />
+                      </label>
+                      <label class="field"><span>Maximum bytes per file <i>optional</i></span>
+                        <input type="number" min="1" [ngModel]="upload.max_size_bytes" placeholder="Deployment limit"
+                          (ngModelChange)="upload.max_size_bytes = $event ?? undefined; markChanged()" />
+                        <small>The combined size must fit the deployment file limit.</small>
+                      </label>
+                      <label class="field"><span>Files per callback</span>
+                        <input type="number" min="1" max="10" [ngModel]="upload.max_files ?? 10"
+                          (ngModelChange)="upload.max_files = $event ?? undefined; markChanged()" />
+                      </label>
+                      <label class="field"><span>Upload window in seconds</span>
+                        <input type="number" min="60" max="3600" [ngModel]="upload.expires_seconds ?? 900"
+                          (ngModelChange)="upload.expires_seconds = $event ?? undefined; markChanged()" />
+                      </label>
+                      <label class="field">
+                        <span>Require at least one file to resume</span>
+                        <input type="checkbox" [(ngModel)]="upload.required" (ngModelChange)="markChanged()" />
+                      </label>
+                      <div class="endpoint-preview">
+                        <span>Use <code>{{ step.id }}</code> as the step ID for a top-level callback. For loops and signal handlers, find this node in <code>waiting_callbacks</code> and use its <code>step_id</code>. This lookup also needs <code>runs:read</code>.</span>
+                        <code>GET /api/v1/runs/&lt;run-id&gt;</code>
+                        <span>Request one upload per file</span>
+                        <code>POST /api/v1/runs/&lt;run-id&gt;/callbacks/&lt;step_id&gt;/uploads</code>
+                        <span>Upload using the returned URL, then send the payload and file IDs</span>
+                        <code>POST /api/v1/runs/&lt;run-id&gt;/callbacks/&lt;step_id&gt;</code>
+                      </div>
+                      <small>Read the first attachment from <code>steps.{{ step.id }}.output.file.path</code> or the full list from <code>steps.{{ step.id }}.output.files</code>.</small>
+                      @if (upload.required) {
+                        <p>For testing, use a service account with draft access and start version 0 through the consumer API.</p>
+                      }
+                    } @else {
+                      <div class="endpoint-preview">
+                        <span>Callback endpoint</span>
+                        <code>POST /api/v1/studio/callbacks/&lt;run-id&gt;/{{ step.id }}</code>
+                      </div>
+                    }
                   </div>
 
                   <div *ngSwitchCase="'signal'">
@@ -1983,6 +2050,9 @@
           <p>
             Key: <code>{{ gate.callback_key }}</code>
           </p>
+          @if (gate.upload?.required) {
+            <p>This callback requires a file. To test it, start a draft run through the consumer API with a service account that has draft access.</p>
+          } @else {
           <label class="field"
             ><span>Test callback data</span
             ><textarea
@@ -1998,6 +2068,7 @@
           >
             Simulate callback
           </button>
+          }
         </div>
         <div class="gate-card signal" *ngFor="let handler of testRun.signalHandlers">
           <span class="gate-label">Independent signal handler</span>

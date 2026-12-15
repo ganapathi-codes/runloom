@@ -683,7 +683,7 @@
           "schema": {
             "type": "string"
           },
-          "description": "ID of the waiting Callback node"
+          "description": "For nested file callbacks use step_id from waiting_callbacks on GET /runs/{id}. For top-level steps use the callback node ID."
         }
       ],
       "post": {
@@ -789,9 +789,29 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "Deployment or node file size exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Upload expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
-        "description": "Requires an active grant for the run version. The verified service account is recorded as actor. A 202 acknowledges signal delivery; check run status for subsequent execution.",
+        "description": "Requires an active workflow grant and the account that started this root run. When attaching files, submit the issued file IDs before expiry. Runloom verifies the files before resuming the waiting node.",
         "requestBody": {
           "required": true,
           "content": {
@@ -806,6 +826,16 @@
                   "payload": {
                     "description": "JSON value passed to the waiting node",
                     "nullable": true
+                  },
+                  "files": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
                   }
                 }
               }
@@ -933,6 +963,384 @@
           }
         },
         "description": "Cooperative asynchronous cancellation, not rollback. Only owned root runs with current workflow grants. Already-terminal runs acknowledge without resending."
+      }
+    },
+    "/runs/{id}/callbacks/{step}/uploads": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "step",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "For nested file callbacks use step_id from waiting_callbacks on GET /runs/{id}. For top-level steps use the callback node ID."
+        }
+      ],
+      "post": {
+        "operationId": "createCallbackUpload",
+        "summary": "Issue an upload URL for a waiting callback",
+        "tags": [
+          "Runs"
+        ],
+        "x-required-scope": "runs:callback",
+        "responses": {
+          "401": {
+            "description": "Invalid, inactive or rotated credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or workflow grant denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Run is not waiting for this callback step",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate or concurrency quota",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds before retry"
+              }
+            }
+          },
+          "503": {
+            "description": "Dependency failure; start outcome may be ambiguous",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Deployment or node file size exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Upload expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Upload raw bytes using these headers. Only send the consumer token in proxy mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "file_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "upload_url": {
+                      "type": "string",
+                      "description": "Absolute HTTPS URL for direct uploads or an authenticated same-origin path for proxy uploads."
+                    },
+                    "method": {
+                      "type": "string",
+                      "enum": [
+                        "PUT"
+                      ]
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "direct",
+                        "proxy"
+                      ]
+                    },
+                    "headers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "expires_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "file_id",
+                    "upload_url",
+                    "method",
+                    "mode",
+                    "headers",
+                    "expires_at"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "size_bytes",
+                  "sha256"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "size_bytes": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 1
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "content_type": {
+                    "type": "string",
+                    "default": "application/octet-stream",
+                    "maxLength": 120
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/runs/{id}/callbacks/{step}/uploads/{file}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "step",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "For nested file callbacks use step_id from waiting_callbacks on GET /runs/{id}. For top-level steps use the callback node ID."
+        },
+        {
+          "in": "path",
+          "name": "file",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "putCallbackUpload",
+        "summary": "Upload raw file bytes to Runloom in proxy mode",
+        "tags": [
+          "Runs"
+        ],
+        "x-required-scope": "runs:callback",
+        "responses": {
+          "401": {
+            "description": "Invalid, inactive or rotated credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or workflow grant denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Run is not waiting for this callback step",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate or concurrency quota",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds before retry"
+              }
+            }
+          },
+          "503": {
+            "description": "Dependency failure; start outcome may be ambiguous",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Deployment or node file size exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Upload expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Staged. Deliver the callback with this file ID to resume the run."
+          },
+          "415": {
+            "description": "Content-Type must match the issued header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "*/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -1071,6 +1479,20 @@
             "type": "object",
             "additionalProperties": true,
             "description": "Workflow input with credential-like keys redacted. Older grants may limit fields."
+          },
+          "waiting_callbacks": {
+            "type": "array",
+            "description": "Active file callbacks on an owned run. Returned by GET /runs/{id} when both the account and token have runs:read and runs:callback.",
+            "items": {
+              "type": "object",
+              "required": ["step_id", "node_id", "required"],
+              "properties": {
+                "step_id": { "type": "string", "description": "Use this exact ID in both callback and upload paths." },
+                "node_id": { "type": "string", "description": "Callback node ID from the workflow definition." },
+                "iteration": { "type": "integer", "minimum": 0, "description": "Zero-based loop index when applicable." },
+                "required": { "type": "boolean", "description": "At least one uploaded file is required." }
+              }
+            }
           },
           "output": {
             "description": "Final JSON output when available, including scalar or array outputs. Credential-like keys are redacted. Older grants may limit fields."

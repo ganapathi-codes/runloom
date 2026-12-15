@@ -281,6 +281,15 @@ func StepOutputSchema(s model.Step) map[string]any {
 		}
 		properties["headers"] = map[string]any{"type": "object", "properties": headers}
 	}
+	if s.Type == "callback" && s.CallbackUpload != nil {
+		file := map[string]any{}
+		for _, key := range []string{"id", "name", "path", "connection_id", "content_type", "sha256"} {
+			file[key] = map[string]any{"type": "string"}
+		}
+		file["size_bytes"] = map[string]any{"type": "integer"}
+		properties["file"] = map[string]any{"type": "object", "properties": file}
+		properties["files"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": file}}
+	}
 	if s.Type == "approval" {
 		if s.ReviewForm != nil && s.ReviewForm.Mode == "verify" {
 			properties["changed_fields"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}

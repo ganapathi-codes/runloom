@@ -14,8 +14,8 @@ import (
 	"github.com/itsneel/runloom/workflows/internal/consumer"
 	"github.com/itsneel/runloom/workflows/internal/mcp"
 	"github.com/itsneel/runloom/workflows/internal/protection"
-	"github.com/itsneel/runloom/workflows/internal/tenancy"
 	"github.com/itsneel/runloom/workflows/internal/store"
+	"github.com/itsneel/runloom/workflows/internal/tenancy"
 	"go.temporal.io/sdk/client"
 )
 
@@ -124,6 +124,7 @@ func NewRuntime(ctx context.Context, role string) (out *Runtime, err error) {
 			return nil, fmt.Errorf("execution admission storage unavailable")
 		}
 		gateway.ConsumerStore = ledger
+		go gateway.SweepCallbackUploads()
 		cleanups = append(cleanups, func() { _ = ledger.Close(context.Background()) })
 	}
 	audience := config.Value("RUNLOOM_EXECUTION_AUDIENCE")

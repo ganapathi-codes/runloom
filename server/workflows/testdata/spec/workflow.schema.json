@@ -1362,6 +1362,62 @@
         "type": {
           "const": "callback"
         },
+        "callback_upload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "extensions",
+            "connection_id"
+          ],
+          "properties": {
+            "connection_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,63}$"
+            },
+            "folder": {
+              "type": "string",
+              "maxLength": 900
+            },
+            "extensions": {
+              "type": "array",
+              "uniqueItems": true,
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "pattern": "^\\.[a-z0-9]{1,12}(\\.[a-z0-9]{1,12})?$"
+              }
+            },
+            "max_size_bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "mode": {
+              "enum": [
+                "auto",
+                "direct",
+                "proxy"
+              ],
+              "default": "auto"
+            },
+            "max_files": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10,
+              "default": 10
+            },
+            "required": {
+              "type": "boolean",
+              "default": false
+            },
+            "expires_seconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 3600,
+              "default": 900
+            }
+          }
+        },
         "callback_key": {
           "$ref": "#/$defs/activity-name"
         },

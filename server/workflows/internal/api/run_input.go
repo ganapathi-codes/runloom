@@ -19,6 +19,9 @@ func (s *Server) prepareRun(r *http.Request, value model.Definition, input map[s
 }
 
 func (s *Server) prepareRunSnapshots(r *http.Request, value model.Definition, input map[string]any, scheduled bool) (model.RunInput, error) {
+	if value.RequiresCallbackFiles() {
+		return model.RunInput{}, fmt.Errorf("this workflow requires a file callback. Start it with a service account granted runs:callback through the consumer API")
+	}
 	return s.runSnapshots(r, value, input, scheduled, false)
 }
 

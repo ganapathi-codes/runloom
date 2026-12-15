@@ -550,8 +550,8 @@ func TestConsumerOpenAPI(t *testing.T) {
 	require.NoError(t, json.Unmarshal(consumerOpenAPI, &spec))
 	require.Equal(t, "3.0.3", spec["openapi"])
 	paths := spec["paths"].(map[string]any)
-	require.Len(t, paths, 6)
-	for _, path := range []string{"/workflows", "/workflows/{id}", "/runs", "/runs/{id}", "/runs/{id}/cancel", "/runs/{id}/callbacks/{step}"} {
+	require.Len(t, paths, 8)
+	for _, path := range []string{"/workflows", "/workflows/{id}", "/runs", "/runs/{id}", "/runs/{id}/cancel", "/runs/{id}/callbacks/{step}", "/runs/{id}/callbacks/{step}/uploads", "/runs/{id}/callbacks/{step}/uploads/{file}"} {
 		require.Contains(t, paths, path)
 	}
 	f := newConsumerFixture(t)

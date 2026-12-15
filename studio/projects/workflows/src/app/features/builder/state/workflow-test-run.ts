@@ -82,7 +82,7 @@ export class WorkflowTestRun {
     return this.runState?.waiting_approval ?? this.firstValue(this.runState?.waiting_approvals);
   }
 
-  get activeCallback(): { step_id: string; callback_key: string; prompt: string } | undefined {
+  get activeCallback(): { upload?: {required?: boolean}; step_id: string; callback_key: string; prompt: string } | undefined {
     return this.runState?.waiting_callback ?? this.firstValue(this.runState?.waiting_callbacks);
   }
 
