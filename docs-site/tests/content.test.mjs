@@ -59,6 +59,26 @@ test('Markdown excludes raw executable HTML and unsafe links', () => {
   assert.doesNotMatch(result.html, /<script|javascript:|onerror|href="\/\//);
   assert.match(result.html, /href="https:\/\/example.com"/);
 });
+test('only packaged local diagrams render as linked images', async () => {
+  const local = 'diagrams/callback-requests.svg';
+  const src = '/generated/sources/docs/' + local;
+  const body = '![Upload flow](' + local + ')';
+  const result = renderMarkdown(body, () => src);
+  assert.deepEqual(result.links, [src]);
+  assert.ok(result.html.includes(`<img src="${src}" alt="Upload flow"`));
+  assert.doesNotMatch(renderMarkdown(body, () => undefined).html, /<img/);
+  assert.doesNotMatch(renderMarkdown(body, () => 'https://example.org/test.svg').html, /<img/);
+  for (const href of ['../private.svg', 'diagrams/../private.svg', 'https://example.org/a.svg']) {
+    const blocked = renderMarkdown(`![Fallback](${href})`, () => src);
+    assert.match(blocked.html, /Fallback/);
+    assert.doesNotMatch(blocked.html, /<img/);
+  }
+  for (const name of ['callback-requests', 'callback-upload-modes']) {
+    const file = `sources/docs/diagrams/${name}.svg`;
+    assert.equal(await read('public/generated/' + file), await read('content/' + file));
+  }
+});
+
 test('code remains text and has accessible clipboard controls', () => {
   const result = renderMarkdown('```html\n<script>alert(1)</script>\n```');
   assert.match(result.html, /&lt;script&gt;/);

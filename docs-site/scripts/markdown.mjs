@@ -41,8 +41,13 @@ export function renderMarkdown(body, resolveLink = (href) => href, headingPrefix
         const download = sample ? ` download="${sample[1]}"` : '';
         return `<a href="${escape(target)}"${download}${target.startsWith('http') ? ' rel="noopener noreferrer"' : ''}>${label}</a>`;
       },
-      image({ text }) {
-        return escape(text);
+      image({ href, text }) {
+        // Only link to a packaged diagram. Leave all other images as plain alt text.
+        if (!/^diagrams\/[a-z0-9-]+\.svg$/.test(href)) return escape(text);
+        const src = resolveLink(href);
+        if (src !== '/generated/sources/docs/' + href) return escape(text);
+        links.push(src);
+        return `<a href="${src}" class="diagram"><img src="${src}" alt="${escape(text)}" /></a>`;
       },
       code({ text, lang }) {
         const label = lang?.split(/\s/)[0] || 'Code';
@@ -51,11 +56,12 @@ export function renderMarkdown(body, resolveLink = (href) => href, headingPrefix
     },
   });
   const html = sanitizeHtml(parser.parse(body), {
-    allowedTags: [...sanitizeHtml.defaults.allowedTags, 'button'],
+    allowedTags: [...sanitizeHtml.defaults.allowedTags, 'button', 'img'],
     allowedAttributes: {
       ...sanitizeHtml.defaults.allowedAttributes,
       '*': ['id', 'class'],
       a: [...sanitizeHtml.defaults.allowedAttributes.a, 'download'],
+      img: ['src', 'alt'],
       button: ['type', 'data-copy', 'aria-label'],
       pre: ['tabindex', 'role', 'aria-label'],
       table: ['tabindex', 'aria-label'],

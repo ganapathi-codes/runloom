@@ -253,3 +253,24 @@ test('download a workflow sample from the packaged guide', async ({ page }) => {
   expect(release.format).toBe('runloom.workflow-release/v1');
   expect(release.root.id).toBe('deployment-approval');
 });
+
+test('callback upload diagrams open from the consumer guide and fit the viewport', async ({
+  page,
+}) => {
+  await page.goto('/api/consumer');
+  await page.getByRole('link', { name: 'See the upload diagrams and curl example' }).click();
+  const reference = page.locator('.technical-reference');
+  await expect(reference).toHaveAttribute('open');
+  const diagrams = reference.locator('a.diagram img');
+  await expect(diagrams).toHaveCount(2);
+  for (const image of await diagrams.all()) {
+    await image.scrollIntoViewIfNeeded();
+    await expect(image).toBeVisible();
+    await image.evaluate((element: HTMLImageElement) => element.decode());
+    await expect(image).toHaveAttribute('alt', /.+/);
+    const bounds = await image.boundingBox();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await expect(image.locator('..')).toHaveAttribute('href', (await image.getAttribute('src'))!);
+  }
+});

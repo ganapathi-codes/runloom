@@ -15,7 +15,11 @@ New File nodes preselect the team’s default when one is configured, otherwise 
 
 ## Callback uploads
 
-In Runloom Studio, enable **Accept files from the calling service** on a Callback node and select writable storage. The team default is preselected when writable. The caller cannot change the destination. Follow the [consumer upload example](consumer-api.md#attach-pdf-evidence-to-a-callback) to send files.
+In Runloom Studio, enable **Accept files from the calling service** on a Callback node and select writable storage. The team default is preselected when writable. The caller cannot change the destination. See the [three-request upload diagram and example](consumer-api.md#attach-pdf-evidence-to-a-callback) for the caller’s side of the exchange.
+
+The upload mode determines which system must be reachable from the calling service. Both paths stage the bytes for verification before the final callback.
+
+![A direct PUT goes to cloud storage using a signed URL. A proxy PUT goes through Runloom with a service account token.](diagrams/callback-upload-modes.svg)
 
 1. Upgrade the worker, Workflows API, gateway and Studio before enabling this option. File-enabled definitions use a separate Temporal workflow type so older workers cannot silently ignore the file requirement. Existing JSON-only callbacks keep their workflow type.
 2. Grant the Workflows API read and write access under the run prefix and delete access for temporary objects. **Automatic** uses signed cloud uploads where possible. Amazon S3 uses the connection's signing credentials. Azure Blob uses an account key or a user delegation key. Google Cloud Storage uses the service account private key or a metadata service account with IAM Credentials signing access. Workload identity still requires an authorized team connection. For mounted volumes or unavailable signing credentials, select **Through Runloom** or **Automatic**. **Direct to cloud storage** fails if signing is unavailable.

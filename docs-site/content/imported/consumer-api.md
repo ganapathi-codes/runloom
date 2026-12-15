@@ -183,13 +183,45 @@ For an existing external Keycloak realm, add an OpenID Connect client scope name
 
 ### Attach PDF evidence to a callback
 
-A service can send evidence directly to a waiting run. Keep the business result in JSON and transfer the file as raw bytes. If the upstream system produces base64, decode it once in that service before computing the byte count and checksum. No intermediary workflow is needed.
+Send the PDF as raw bytes in a separate PUT request. The final callback carries the business result and the file IDs. **Uploading a file leaves the workflow waiting.** Runloom resumes the workflow only after it verifies the files and accepts the callback.
+
+![Your service requests an upload, sends raw bytes to the returned destination, then delivers the result and file IDs to Runloom.](diagrams/callback-requests.svg)
+
+If your service receives a base64 PDF, decode it once. Compute the size and SHA-256 checksum from the decoded bytes and send those same bytes as the entire PUT body. Omit JSON wrapping, base64 encoding and multipart form fields.
+
+#### Prepare the workflow
 
 1. In Runloom Studio, open a **Callback** node on a main workflow and enable **Accept files from the calling service**. Choose a writable [storage connection](file-operations.md), set **Allowed extensions** to `.pdf` and turn on **Require at least one file to resume** if the evidence is mandatory. Publish the workflow or grant the caller permission to test its saved draft.
 2. Start the run with a service account granted `runs:start` and `runs:callback`. Use that same account, an access token with `runs:callback` and the original version grant for all Runloom upload and delivery calls. A required attachment rules out Studio-only starts, webhooks and schedules. For a draft test, use version `0` with explicit draft access.
-3. Once the run reaches the step, request an upload for each file. In this example, `evidence` is the step ID. Use the exact size and the lowercase hexadecimal SHA-256 of the raw bytes. The media type defaults to `application/octet-stream`. File extensions and declared media types do not establish the document's contents.
-4. Send a single PUT with the returned headers and the exact bytes. For `direct`, use the absolute HTTPS URL without any Runloom credentials. For `proxy`, resolve the returned path against the consumer origin and authenticate with the same service account. Never log the response, signed URL or credentials. Do not follow redirects with credentials.
-5. After the PUT succeeds, submit the file IDs in the desired order with the callback payload. Wait for HTTP 202, then check the run status. A PUT alone leaves the step waiting.
+
+#### Send the three requests
+
+Wait until the run reaches the Callback node. Use the run ID returned by start and the node ID, `evidence` in this example. Request a separate upload and send one PUT per attachment. Submit all file IDs together in the final callback.
+
+| Request | What to send | Expected response |
+| --- | --- | --- |
+| 1. `POST /api/v1/runs/{id}/callbacks/evidence/uploads` | JSON with `name`, `size_bytes`, lowercase hexadecimal `sha256` and `content_type` such as `application/pdf`. | HTTP 201 returns `file_id`, `upload_url`, `mode`, `headers` and `expires_at`. |
+| 2. `PUT` to the destination below | Raw PDF bytes and the returned headers. Use `mode` to decide where credentials belong. | Wait for a 2xx response. Keep the `file_id` from request 1. |
+| 3. `POST /api/v1/runs/{id}/callbacks/evidence` | JSON with the result in `payload` and an ordered list of file IDs in `files`. | HTTP 202 confirms acceptance. Check run status separately for completion. |
+
+#### Choose the PUT destination
+
+Both POST requests use the service account’s bearer token. The PUT request uses that token only when `mode` is `proxy`.
+
+![Direct uploads use the signed cloud URL without a Runloom token. Proxy uploads use the Runloom consumer origin, returned path and bearer token.](diagrams/callback-upload-modes.svg)
+
+For `direct`, use the absolute HTTPS URL exactly as issued. For `proxy`, append the returned path to the consumer origin without adding another `/api/v1`. Never log the upload response, signed URL or credentials. Do not follow redirects with credentials. The media type defaults to `application/octet-stream`. File extensions and declared media types do not establish the document’s contents.
+
+This example shows the final callback body. Replace the sample ID with the `file_id` from request 1.
+
+```json
+{
+  "payload": { "status": "complete" },
+  "files": ["d11b2a2a-4f26-4103-98c9-382f163357f6"]
+}
+```
+
+#### Find a callback inside a loop or signal handler
 
 For callbacks inside loops or signal handlers, call `GET /api/v1/runs/{id}` with the owning account. Both the account and token need `runs:read` and `runs:callback` for this lookup. Match `node_id` to the workflow node and `iteration` to the zero-based loop index when present. For example, a status response can include this entry.
 
@@ -202,6 +234,8 @@ For callbacks inside loops or signal handlers, call `GET /api/v1/runs/{id}` with
 ```
 
 Use the returned `step_id` in place of `evidence` in both request paths. Never infer the ID from the list order. If there is no matching entry, check the run status and wait for the intended step before requesting an upload. Studio rejects JSON-only delivery with HTTP 422 when a waiting callback requires files.
+
+#### Send a PDF from the command line
 
 The following Bash example requires curl, jq and OpenSSL. Set `ORIGIN` to the consumer origin without `/api/v1`, `TOKEN` to a consumer access token and `RUN_ID` to the ID returned by start. It uploads a real file, can incur storage costs and resumes the run.
 

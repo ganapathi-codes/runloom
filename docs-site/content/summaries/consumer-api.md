@@ -11,6 +11,12 @@ Use service accounts for backend integrations, not for browser sign-in.
 
 Use a stable idempotency key when retrying the same start request. Follow the request and retry contract below; a new key can create new work.
 
+## Send a file to a callback
+
+Request an upload, PUT the raw file bytes, then send the file ID with your result. The workflow waits for that final callback. Keep your Runloom token out of requests to signed cloud URLs.
+
+[See the upload diagrams and curl example](/api/consumer#attach-pdf-evidence-to-a-callback).
+
 ## Access boundaries
 
 Tokens require the appropriate `workflows:read`, `runs:start`, `runs:read`, `runs:callback` or `runs:cancel` scope and grants. Run visibility is consumer-owned, not every run in the team.

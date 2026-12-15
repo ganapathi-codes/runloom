@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="418" viewBox="0 0 680 418" role="img" aria-labelledby="title desc">
+  <title id="title">Where to send the PUT request</title>
+  <desc id="desc">In direct mode send bytes to the signed HTTPS URL with the returned headers only. In proxy mode send bytes to the Runloom consumer origin plus the returned path with the returned headers and the service account token. Both modes stage the file for verification.</desc>
+  <rect x="1" y="1" width="678" height="416" rx="18" fill="#f8faff" stroke="#cbd5e1"/>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle" font-size="17" fill="#172741">
+    <rect x="182" y="18" width="316" height="46" rx="10" fill="#172741"/>
+    <text x="340" y="47" font-weight="bold" fill="white">Read mode from the 201 response</text>
+    <g stroke="#52657b" fill="none" stroke-width="2">
+      <path d="M340 64V80H175V97M340 80H505V97"/>
+      <path d="M169 91l6 6 6-6M499 91l6 6 6-6"/>
+    </g>
+    <rect x="20" y="103" width="310" height="234" rx="12" fill="#eff2ff" stroke="#b3c0f1"/>
+    <rect x="350" y="103" width="310" height="234" rx="12" fill="#e5f6f3" stroke="#9fd5ce"/>
+    <g font-family="Menlo, Consolas, monospace" font-weight="bold" font-size="18">
+      <text x="175" y="134" fill="#304ec7">direct</text>
+      <text x="505" y="134" fill="#086658">proxy</text>
+    </g>
+    <g font-weight="bold" font-size="19">
+      <text x="175" y="165">PUT to cloud storage</text>
+      <text x="505" y="165">PUT to Runloom</text>
+    </g>
+    <text x="175" y="191">Use the signed HTTPS URL</text>
+    <text x="175" y="213">exactly as returned.</text>
+    <text x="505" y="191">Append the returned path</text>
+    <text x="505" y="213">to the consumer origin.</text>
+    <path d="M43 233H307" stroke="#bdc9ef"/>
+    <path d="M373 233H637" stroke="#a6d3cd"/>
+    <text x="175" y="261">Send the returned headers.</text>
+    <text x="505" y="261">Send the returned headers.</text>
+    <g font-weight="bold">
+      <text x="175" y="289" fill="#943720">Keep the Runloom token</text>
+      <text x="175" y="311" fill="#943720">out of this request.</text>
+      <text x="505" y="289" fill="#086658">Add the service account’s</text>
+      <text x="505" y="311" fill="#086658">bearer token.</text>
+    </g>
+    <path d="M175 337V354H505V337M340 354V369m-6-6 6 6 6-6" fill="none" stroke="#52657b" stroke-width="2"/>
+    <text x="340" y="395" font-weight="bold">After a successful PUT, send the file ID to the Runloom callback.</text>
+  </g>
+</svg>

@@ -65,7 +65,7 @@
   },
   "docs/consumer-api.md": {
     "destination": "content/imported/consumer-api.md",
-    "sha256": "f9f059374709571379d6fdd7ab07ae2956e4d97a7f3edc8e28867f520ed2f3d8"
+    "sha256": "0c1c5f17fb446bf614d943b97c4c6dd33484ab97a1fc613190051b7289a10ba0"
   },
   "docs/studio-api.md": {
     "destination": "content/imported/studio-api.md",
@@ -121,7 +121,7 @@
   },
   "docs/file-operations.md": {
     "destination": "content/sources/docs/file-operations.md",
-    "sha256": "419d1183c7d370ed5a222cc0888f8a45ab78516ceb7daedf432509dbb7a0081c"
+    "sha256": "74933f4967f59a803091ff4aaf9ce38322cd2c06c5a03030093668ecd7ac4787"
   },
   "examples/README.md": {
     "destination": "content/sources/examples/README.md",
@@ -282,6 +282,14 @@
   "server/workflows/internal/services/tests/llm_live_test.go": {
     "destination": "content/sources/server/workflows/internal/services/tests/llm_live_test.go",
     "sha256": "b4392a4daf0829453ff61ca6478e7ab108a8e367e5a942c6b63ddcb663f233d8"
+  },
+  "docs/diagrams/callback-requests.svg": {
+    "destination": "content/sources/docs/diagrams/callback-requests.svg",
+    "sha256": "8bffd07b8d136942b6904fe039c91df072d354a917209ffdbb6ff122005abf95"
+  },
+  "docs/diagrams/callback-upload-modes.svg": {
+    "destination": "content/sources/docs/diagrams/callback-upload-modes.svg",
+    "sha256": "878c79dfa3433bbb4d3f897afce5ae6cb16c80b9cc4aba835d9c7e83034c3407"
   },
   "server/auth/internal/api/platform.openapi.json": {
     "destination": "content/contracts/platform.json",

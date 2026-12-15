@@ -31,6 +31,18 @@
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
+.prose .diagram {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 1.5rem auto;
+  cursor: zoom-in;
+}
+.prose .diagram img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
 .prose strong {
   color: var(--text);
   font-weight: 600;

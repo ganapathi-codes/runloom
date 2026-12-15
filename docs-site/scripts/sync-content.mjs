@@ -50,6 +50,11 @@ for (const source of attachments) {
     if (error.code !== 'ENOENT') throw error;
   }
 }
+// Package only reviewed, self-contained diagrams in the public source snapshot.
+for (const name of ['callback-requests', 'callback-upload-modes']) {
+  const source = `docs/diagrams/${name}.svg`;
+  await copy(source, `content/sources/${source}`);
+}
 await copy('server/workflows/internal/api/studio.openapi.json', 'content/contracts/studio.json');
 await copy(
   'server/workflows/internal/api/consumer.openapi.json',

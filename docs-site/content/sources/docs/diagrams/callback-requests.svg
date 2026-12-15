@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="550" viewBox="0 0 680 550" role="img" aria-labelledby="title desc">
+  <title id="title">Send a file to a waiting Runloom callback</title>
+  <desc id="desc">Your service posts metadata to Runloom, uploads raw bytes to the returned destination, then posts a JSON result and the file IDs to Runloom. Only the final callback resumes the workflow after verification.</desc>
+  <defs>
+    <marker id="send" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#304ec7"/></marker>
+    <marker id="reply" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#52657b"/></marker>
+  </defs>
+  <rect x="1" y="1" width="678" height="548" rx="18" fill="#f8faff" stroke="#cbd5e1"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#172741" text-anchor="middle">
+    <rect x="20" y="20" width="160" height="44" rx="9" fill="#172741"/>
+    <rect x="500" y="20" width="160" height="44" rx="9" fill="#304ec7"/>
+    <g font-weight="bold" fill="white">
+      <text x="100" y="48">Your service</text>
+      <text x="580" y="48">Runloom API</text>
+    </g>
+    <path d="M100 64V474M580 64V190M580 344V474" stroke="#acbad1" stroke-width="2" stroke-dasharray="5 5"/>
+    <g stroke="#304ec7" stroke-width="2.5" marker-end="url(#send)">
+      <path d="M100 126H578"/>
+      <path d="M100 260H502"/>
+      <path d="M100 404H578"/>
+    </g>
+    <g stroke="#52657b" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#reply)">
+      <path d="M580 169H102"/>
+      <path d="M502 307H102"/>
+      <path d="M580 452H102"/>
+    </g>
+    <g fill="#304ec7">
+      <circle cx="45" cy="121" r="17"/>
+      <circle cx="45" cy="255" r="17"/>
+      <circle cx="45" cy="399" r="17"/>
+    </g>
+    <g fill="white" font-size="18" font-weight="bold">
+      <text x="45" y="127">1</text>
+      <text x="45" y="261">2</text>
+      <text x="45" y="405">3</text>
+    </g>
+    <text x="340" y="93" font-weight="bold">POST · Request an upload</text>
+    <text x="340" y="116">Name, byte count, SHA-256 and media type</text>
+    <text x="340" y="159" fill="#415671">201 · File ID, mode, URL, headers and expiry</text>
+    <path d="M20 190H660M20 344H660" stroke="#d7e1ef"/>
+    <rect x="502" y="220" width="158" height="99" rx="10" fill="#fff2d8" stroke="#eec170"/>
+    <g fill="#7b4806">
+      <text x="581" y="246" font-weight="bold">Upload target</text>
+      <text x="581" y="273">Cloud storage</text>
+      <text x="581" y="295">or Runloom</text>
+    </g>
+    <text x="300" y="227" font-weight="bold">PUT · Send the raw PDF bytes</text>
+    <text x="300" y="250">Use the returned URL and headers</text>
+    <text x="300" y="296" fill="#415671">2xx · File staged, workflow still waiting</text>
+    <text x="340" y="371" font-weight="bold">POST · Deliver the callback</text>
+    <text x="340" y="394">JSON result and ordered file IDs</text>
+    <text x="340" y="441" fill="#415671">202 · Runloom verified and accepted the files</text>
+    <rect x="20" y="474" width="640" height="56" rx="10" fill="#ddf5ee"/>
+    <circle cx="54" cy="502" r="13" fill="#087763"/>
+    <path d="M48 502l4 4 8-9" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="357" y="508" fill="#075b4f" font-weight="bold">The workflow continues with the result and file references.</text>
+  </g>
+</svg>
